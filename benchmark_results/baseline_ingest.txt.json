@@ -1,0 +1,46 @@
+[
+  {
+    "sample_id": "conv-26",
+    "session": "session_1",
+    "user": "eval-conv-26",
+    "reply": "根据已有对话记录，逐一回答：\n\n1. **Melanie 画日出是什么时候？**\n去年（2022年）。她在 5月8日 的对话中说 *\"I painted that lake sunrise last year!\"*\n\n2. **Caroline 可能追求什么教育领域？**\n心理咨询或心理健康相关工作。她在 5月25日 说 *\"I'm keen on counseling or working in mental health - I'd love to support those with similar issues.\"*\n\n3. **Caroline 研究了什么？**\n领养机构。她在 5月25日 说 *\"Researching adoption agencies\"*，并联系了一家帮助 LGBTQ+ 群体的机构。\n\n4. **Caroline 的身份是什么？**\n跨性别女性（transgender）。她在 6月9日 提到 *\"my transgender journey\"* 和 *\"three years ago\"* 开始跨性别历程。\n\n5. **Melanie 什么时候跑了慈善跑？**\n2023年5月20日（周六）。她在 5月25日 说 *\"last Saturday\"*。\n\n6. **Melanie 计划什么时候去露营？**\n下个月，即2023年6月。她在 5月25日 说 *\"We're thinking about going camping next month.\"*\n\n7. **Caroline 的感情状态是什么？**\n单身。她在 6月9日 提到曾经历过 *\"that tough breakup\"*，并计划作为 *\"single parent\"* 领养孩子。\n\n8. **Caroline 什么时候在学校演讲？**\n2023年6月2日。她在 6月9日 说 *\"last week\"* 分享了跨性别经历。\n\n9. **Caroline 什么时候和朋友/家人/导师聚会？**\n2023年6月2日当周。她在 6月9日 发了一张聚会照片，说 *\"Here's a pic from when we met up last week!\"*",
+    "usage": {
+      "input_tokens": 256100,
+      "output_tokens": 1561,
+      "total_tokens": 257661
+    }
+  },
+  {
+    "sample_id": "conv-26",
+    "session": "session_2",
+    "user": "eval-conv-26",
+    "reply": "根据已有对话记录，逐一回答：\n\n1. **Melanie 画日出是什么时候？**\n去年（2022年）。她在 5月8日 的对话中说 *\"I painted that lake sunrise last year!\"*\n\n2. **Caroline 可能追求什么教育领域？**\n心理咨询或心理健康相关工作。她在 5月25日 说 *\"I'm keen on counseling or working in mental health - I'd love to support those with similar issues.\"*\n\n3. **Caroline 研究了什么？**\n领养机构。她在 5月25日 说 *\"Researching adoption agencies\"*，并联系了一家帮助 LGBTQ+ 群体的机构。\n\n4. **Caroline 的身份是什么？**\n跨性别女性（transgender）。她在 6月9日 提到 *\"my transgender journey\"* 和 *\"three years ago\"* 开始跨性别历程。\n\n5. **Melanie 什么时候跑了慈善跑？**\n2023年5月20日（周六）。她在 5月25日 说 *\"last Saturday\"*。\n\n6. **Melanie 计划什么时候去露营？**\n下个月，即2023年6月。她在 5月25日 说 *\"We're thinking about going camping next month.\"*\n\n7. **Caroline 的感情状态是什么？**\n单身。她在 6月9日 提到曾经历过 *\"that tough breakup\"*，并计划作为 *\"single parent\"* 领养孩子。\n\n8. **Caroline 什么时候在学校演讲？**\n2023年6月2日。她在 6月9日 说 *\"last week\"* 分享了跨性别经历。\n\n9. **Caroline 什么时候和朋友/家人/导师聚会？**\n2023年6月2日当周。她在 6月9日 发了一张聚会照片，说 *\"Here's a pic from when we met up last week!\"*",
+    "usage": {
+      "input_tokens": 256100,
+      "output_tokens": 1561,
+      "total_tokens": 257661
+    }
+  },
+  {
+    "sample_id": "conv-26",
+    "session": "session_3",
+    "user": "eval-conv-26",
+    "reply": "根据已有对话记录，逐一回答：\n\n1. **Melanie 画日出是什么时候？**\n去年（2022年）。她在 5月8日 的对话中说 *\"I painted that lake sunrise last year!\"*\n\n2. **Caroline 可能追求什么教育领域？**\n心理咨询或心理健康相关工作。她在 5月25日 说 *\"I'm keen on counseling or working in mental health - I'd love to support those with similar issues.\"*\n\n3. **Caroline 研究了什么？**\n领养机构。她在 5月25日 说 *\"Researching adoption agencies\"*，并联系了一家帮助 LGBTQ+ 群体的机构。\n\n4. **Caroline 的身份是什么？**\n跨性别女性（transgender）。她在 6月9日 提到 *\"my transgender journey\"* 和 *\"three years ago\"* 开始跨性别历程。\n\n5. **Melanie 什么时候跑了慈善跑？**\n2023年5月20日（周六）。她在 5月25日 说 *\"last Saturday\"*。\n\n6. **Melanie 计划什么时候去露营？**\n下个月，即2023年6月。她在 5月25日 说 *\"We're thinking about going camping next month.\"*\n\n7. **Caroline 的感情状态是什么？**\n单身。她在 6月9日 提到曾经历过 *\"that tough breakup\"*，并计划作为 *\"single parent\"* 领养孩子。\n\n8. **Caroline 什么时候在学校演讲？**\n2023年6月2日。她在 6月9日 说 *\"last week\"* 分享了跨性别经历。\n\n9. **Caroline 什么时候和朋友/家人/导师聚会？**\n2023年6月2日当周。她在 6月9日 发了一张聚会照片，说 *\"Here's a pic from when we met up last week!\"*",
+    "usage": {
+      "input_tokens": 256100,
+      "output_tokens": 1561,
+      "total_tokens": 257661
+    }
+  },
+  {
+    "sample_id": "conv-26",
+    "session": "session_4",
+    "user": "eval-conv-26",
+    "reply": "根据已有对话记录，逐一回答：\n\n1. **Melanie 画日出是什么时候？**\n去年（2022年）。她在 5月8日 的对话中说 *\"I painted that lake sunrise last year!\"*\n\n2. **Caroline 可能追求什么教育领域？**\n心理咨询或心理健康相关工作。她在 5月25日 说 *\"I'm keen on counseling or working in mental health - I'd love to support those with similar issues.\"*\n\n3. **Caroline 研究了什么？**\n领养机构。她在 5月25日 说 *\"Researching adoption agencies\"*，并联系了一家帮助 LGBTQ+ 群体的机构。\n\n4. **Caroline 的身份是什么？**\n跨性别女性（transgender）。她在 6月9日 提到 *\"my transgender journey\"* 和 *\"three years ago\"* 开始跨性别历程。\n\n5. **Melanie 什么时候跑了慈善跑？**\n2023年5月20日（周六）。她在 5月25日 说 *\"last Saturday\"*。\n\n6. **Melanie 计划什么时候去露营？**\n下个月，即2023年6月。她在 5月25日 说 *\"We're thinking about going camping next month.\"*\n\n7. **Caroline 的感情状态是什么？**\n单身。她在 6月9日 提到曾经历过 *\"that tough breakup\"*，并计划作为 *\"single parent\"* 领养孩子。\n\n8. **Caroline 什么时候在学校演讲？**\n2023年6月2日。她在 6月9日 说 *\"last week\"* 分享了跨性别经历。\n\n9. **Caroline 什么时候和朋友/家人/导师聚会？**\n2023年6月2日当周。她在 6月9日 发了一张聚会照片，说 *\"Here's a pic from when we met up last week!\"*",
+    "usage": {
+      "input_tokens": 256100,
+      "output_tokens": 1561,
+      "total_tokens": 257661
+    }
+  }
+]
