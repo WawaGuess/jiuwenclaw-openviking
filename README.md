@@ -114,6 +114,78 @@ Set up heartbeat tasks with your to-do items, and JiuwenClaw will wake up on sch
 | [📦 Context Compression](docs/en/ContextCompression.md) | Context compression and unloading                        |
 | [🚀 Development Practices](docs/en/development-practices/README.md) | Development practices and experience sharing             |
 
+## 🧠 OpenViking Memory Backend (Optional)
+
+JiuwenClaw supports integrating [OpenViking](https://github.com/volcengine/OpenViking) as an advanced memory backend. OpenViking provides structured long-term memory, automatic session archiving, and semantic retrieval with L0/L1/L2 progressive loading.
+
+### Dependency
+
+The `openviking` package is **not** bundled with `jiuwenclaw` and must be installed separately:
+
+```bash
+# Install from PyPI (when available)
+pip install openviking
+
+# Or install from source
+pip install git+https://github.com/volcengine/OpenViking.git
+```
+
+### Startup Modes
+
+#### 1. Local Embedded (Recommended)
+When `memory.openviking.enabled` is set to `true`, JiuwenClaw automatically spawns a local OpenViking HTTP server as a child process on startup.
+
+- **Default port**: `9045` (auto-increments if the port is in use)
+- **Startup command**: `python -m openviking.server.bootstrap`
+- **Health check**: JiuwenClaw polls the `/health` endpoint until the server is ready (default timeout: 30s)
+- **Lifecycle**: The subprocess is gracefully terminated when the JiuwenClaw AgentServer shuts down
+
+#### 2. External Server
+If you already have an OpenViking server running, point JiuwenClaw to it:
+
+```yaml
+memory:
+  mode: local
+  openviking:
+    enabled: true
+    base_url: "http://127.0.0.1:9045"
+```
+
+### Configuration Example
+
+Add the following to your JiuwenClaw configuration (e.g. `~/.jiuwenclaw/config/memory.yaml`):
+
+```yaml
+memory:
+  mode: local
+  openviking:
+    enabled: true
+    base_url: "http://127.0.0.1:9045"
+    api_key: ""
+    agent_id: "default"
+
+    # Local embedded settings
+    port: 9045
+    config_path: "~/.openviking/ov.conf"
+    startup_timeout_ms: 30000
+
+    # Session behavior
+    commit_token_threshold: 4000
+
+    # Recall behavior
+    recall_token_budget: 2048
+    recall_max_content_chars: 2000
+    recall_prefer_abstract: true
+    recall_score_threshold: 0.0
+    recall_limit: 10
+
+    # Capture
+    auto_capture: true
+    capture_max_length: 10000
+```
+
+For more details, see [Memory](docs/en/Memory.md) and the design doc [OpenViking integration](docs/openviking/synchronous-tumbling-kite.md).
+
 ## 🤝 Contributing
 
 We warmly welcome community contributions — whether it's filing bug reports, suggesting new features, or improving documentation, every bit of support means the world to us.
