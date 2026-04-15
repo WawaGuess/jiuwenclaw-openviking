@@ -1642,19 +1642,23 @@ class JiuWenClawDeepAdapter:
                 if self._memory_rail is None:
                     self._memory_rail = self._build_memory_rail()
                 if self._memory_rail is not None:
-                    await self._instance.register_rail(self._memory_rail)
-                    rail_name = type(self._memory_rail).__name__
-                    logger.info("[JiuWenClawDeepAdapter] %s registered for plan mode", rail_name)
-                    # Debug: inspect registered callbacks
-                    try:
-                        from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
-                        from openjiuwen.core.runner import Runner
-                        for evt in (AgentCallbackEvent.BEFORE_INVOKE, AgentCallbackEvent.BEFORE_MODEL_CALL, AgentCallbackEvent.AFTER_INVOKE):
-                            agent_evt = self._instance.agent_callback_manager._get_agent_event(evt)
-                            cbs = Runner.callback_framework.list_callbacks(agent_evt)
-                            logger.info("[JiuWenClawDeepAdapter] Callbacks for %s: %d", agent_evt, len(cbs))
-                    except Exception as exc:
-                        logger.warning("[JiuWenClawDeepAdapter] Failed to inspect callbacks: %s", exc)
+                    registered_rails = getattr(self._instance, "_registered_rails", [])
+                    if self._memory_rail not in registered_rails:
+                        await self._instance.register_rail(self._memory_rail)
+                        rail_name = type(self._memory_rail).__name__
+                        logger.info("[JiuWenClawDeepAdapter] %s registered for plan mode", rail_name)
+                        # Debug: inspect registered callbacks
+                        try:
+                            from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+                            from openjiuwen.core.runner import Runner
+                            for evt in (AgentCallbackEvent.BEFORE_INVOKE, AgentCallbackEvent.BEFORE_MODEL_CALL, AgentCallbackEvent.AFTER_INVOKE):
+                                agent_evt = self._instance.agent_callback_manager._get_agent_event(evt)
+                                cbs = Runner.callback_framework.list_callbacks(agent_evt)
+                                logger.info("[JiuWenClawDeepAdapter] Callbacks for %s: %d", agent_evt, len(cbs))
+                        except Exception as exc:
+                            logger.warning("[JiuWenClawDeepAdapter] Failed to inspect callbacks: %s", exc)
+                    else:
+                        logger.debug("[JiuWenClawDeepAdapter] %s already registered", type(self._memory_rail).__name__)
             # plan 模式：恢复上下文 rail（仅配置启用时）
             if self._config_cache.get("context_engine_config", {}).get("enabled", False):
                 if self._context_engineering_rail is not None and self._context_engineering_rail_mode != "plan":
