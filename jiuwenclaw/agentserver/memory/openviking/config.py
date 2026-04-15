@@ -26,7 +26,7 @@ class OpenVikingConfig(BaseModel):
 
     # Session behavior
     commit_token_threshold: int = Field(
-        default=4000,
+        default=400,
         description="Trigger async commit when pending tokens exceed this",
     )
     max_active_messages: int = Field(
