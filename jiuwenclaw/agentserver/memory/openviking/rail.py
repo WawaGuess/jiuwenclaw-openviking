@@ -135,8 +135,8 @@ class OpenVikingMemoryRail(DeepAgentRail):
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         logger.info("[OpenVikingMemoryRail] after_invoke called")
-        if self._client is None or ctx.context is None or not self._config.auto_capture:
-            logger.info("[OpenVikingMemoryRail] after_invoke skipped: client=%s context=%s auto_capture=%s", self._client is not None, ctx.context is not None, self._config.auto_capture)
+        if self._client is None or not self._config.auto_capture:
+            logger.info("[OpenVikingMemoryRail] after_invoke skipped: client=%s auto_capture=%s", self._client is not None, self._config.auto_capture)
             return
 
         # Skip cron / heartbeat
@@ -151,12 +151,33 @@ class OpenVikingMemoryRail(DeepAgentRail):
         if not session_id:
             return
 
+        # Resolve messages: ctx.context is available in single-round mode,
+        # but may be None in task-loop mode. Fall back to the inner ReActAgent's context_engine.
+        messages = None
+        if ctx.context is not None:
+            messages = ctx.context.get_messages()
+        elif ctx.agent is not None and ctx.session is not None:
+            react_agent = getattr(ctx.agent, "react_agent", None)
+            if react_agent is not None:
+                context_engine = getattr(react_agent, "context_engine", None)
+                if context_engine is not None:
+                    try:
+                        model_ctx = context_engine.get_context(session_id=session_id)
+                        if model_ctx is not None:
+                            messages = model_ctx.get_messages()
+                    except Exception as exc:
+                        logger.warning("[OpenVikingMemoryRail] Failed to get messages from context_engine: %s", exc)
+
+        if not messages:
+            logger.info("[OpenVikingMemoryRail] after_invoke skipped: no messages available")
+            return
+
         ov_session_id = open_claw_session_to_ov_storage_id(session_id)
         agent_id = resolve_agent_id(session_id, None, self._client.default_agent_id)
 
-        current_count = len(ctx.context.get_messages())
+        current_count = len(messages)
         start_idx = self._pre_message_count if self._pre_message_count is not None else current_count
-        new_messages = ctx.context.get_messages()[start_idx:]
+        new_messages = messages[start_idx:]
         logger.info("[OpenVikingMemoryRail] after_invoke current_count=%s start_idx=%s new_messages=%s", current_count, start_idx, len(new_messages))
 
         if not new_messages:
