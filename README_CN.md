@@ -104,6 +104,78 @@ jiuwenclaw-start
 | [📦 上下文压缩](docs/zh/上下文压缩卸载.md)  | 上下文压缩与卸载                 |
 | [🚀 开发实践](docs/zh/开发实践/) | 开发实践与经验分享                |
 
+## 🧠 OpenViking 记忆后端（可选）
+
+JiuwenClaw 支持将 [OpenViking](https://github.com/volcengine/OpenViking) 作为高级记忆后端接入，提供结构化长期记忆、自动会话归档以及支持 L0/L1/L2 渐进式加载的语义检索能力。
+
+### 安装依赖
+
+`openviking` 包**未**随 `jiuwenclaw` 默认安装，需要单独安装：
+
+```bash
+# 通过 PyPI 安装（如有发布）
+pip install openviking
+
+# 或通过源码安装
+pip install git+https://github.com/volcengine/OpenViking.git
+```
+
+### 启动方式
+
+#### 1. 本地嵌入模式（推荐）
+将配置项 `memory.openviking.enabled` 设为 `true` 后，JiuwenClaw 会在启动时自动拉起一个本地的 OpenViking HTTP 子进程：
+
+- **默认端口**：`9045`（若端口被占用会自动顺延）
+- **启动命令**：`python -m openviking.server.bootstrap`
+- **健康检查**：JiuwenClaw 会轮询 `/health` 接口，直到服务就绪（默认超时 30 秒）
+- **生命周期**：AgentServer 关闭时会优雅终止该子进程
+
+#### 2. 连接外部服务
+如果你已独立部署 OpenViking 服务端，可直接配置连接地址：
+
+```yaml
+memory:
+  mode: local
+  openviking:
+    enabled: true
+    base_url: "http://127.0.0.1:9045"
+```
+
+### 配置示例
+
+在 JiuwenClaw 配置文件中（例如 `~/.jiuwenclaw/config/memory.yaml`）添加：
+
+```yaml
+memory:
+  mode: local
+  openviking:
+    enabled: true
+    base_url: "http://127.0.0.1:9045"
+    api_key: ""
+    agent_id: "default"
+
+    # 本地嵌入模式参数
+    port: 9045
+    config_path: "~/.openviking/ov.conf"
+    startup_timeout_ms: 30000
+
+    # 会话行为
+    commit_token_threshold: 4000
+
+    # 记忆召回行为
+    recall_token_budget: 2048
+    recall_max_content_chars: 2000
+    recall_prefer_abstract: true
+    recall_score_threshold: 0.0
+    recall_limit: 10
+
+    # 自动捕获
+    auto_capture: true
+    capture_max_length: 10000
+```
+
+更多细节请参阅 [记忆功能文档](docs/zh/记忆.md) 及设计文档 [OpenViking 集成方案](docs/openviking/synchronous-tumbling-kite.md)。
+
 ## 🤝 参与贡献
 
 我们热烈欢迎社区贡献！无论是提交Bug、提出新功能建议，还是完善文档，都是对项目的宝贵支持。
