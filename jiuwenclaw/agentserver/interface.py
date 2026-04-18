@@ -85,8 +85,18 @@ from jiuwenclaw.agentserver.tools.multimodal_config import (
     apply_video_model_config_from_yaml,
 )
 from jiuwenclaw.agentserver.memory.compaction import ContextCompactionManager
-from jiuwenclaw.agentserver.memory.config import clear_config_cache, get_memory_mode
+from jiuwenclaw.agentserver.memory.config import clear_config_cache, get_memory_mode, is_openviking_enabled, get_openviking_config
 from jiuwenclaw.agentserver.memory import clear_memory_manager_cache
+from jiuwenclaw.agentserver.memory.openviking.config import OpenVikingConfig
+from jiuwenclaw.agentserver.memory.openviking.client import OpenVikingClient, set_global_client
+from jiuwenclaw.agentserver.memory.openviking.process_manager import (
+    start_openviking_process,
+    stop_openviking_process,
+)
+from jiuwenclaw.agentserver.memory.openviking.session_mapper import (
+    open_claw_session_to_ov_storage_id,
+    resolve_agent_id,
+)
 from jiuwenclaw.agentserver.permissions import (
     init_permission_engine,
     get_permission_engine,
@@ -211,6 +221,8 @@ class JiuWenClaw:
         self._session_tool = None
         self._cron_tools = CronTools(gateway_push=gateway_push)
         self._cli_file_service = CLIFileService()
+        self._openviking_client: OpenVikingClient | None = None
+        self._openviking_config: OpenVikingConfig | None = None
 
     @staticmethod
     async def set_checkpoint():
@@ -544,6 +556,25 @@ class JiuWenClaw:
             logger.error("[JiuWenClaw] 定时工具加载失败， reason=%s", exc)
 
         self._register_extension_tools()
+
+        # ---- OpenViking local embedded startup ----
+        if is_openviking_enabled(config_base):
+            try:
+                ov_cfg_dict = get_openviking_config(config_base)
+                self._openviking_config = OpenVikingConfig(**ov_cfg_dict)
+                self._openviking_client = await start_openviking_process(
+                    workspace_dir=self._workspace_dir,
+                    config=self._openviking_config,
+                )
+                set_global_client(self._openviking_client)
+                logger.info("[JiuWenClaw] OpenViking local server ready")
+            except Exception as exc:
+                logger.error("[JiuWenClaw] OpenViking startup failed: %s", exc)
+                self._openviking_client = None
+                self._openviking_config = None
+        else:
+            self._openviking_client = None
+            self._openviking_config = None
 
         # ---- 权限引擎初始化 ----
         permissions_cfg = config_base.get("permissions", {})
@@ -1076,6 +1107,11 @@ class JiuWenClaw:
             if self._instance is not None and hasattr(self._instance, 'resume'):
                 self._instance.resume()
 
+            # 如果指定了 session_id（如 /new_session），先同步 commit OpenViking
+            reset_session_id = request.params.get("session_id")
+            if reset_session_id:
+                await self.before_reset(reset_session_id)
+
             # 取消所有 session 的非流式任务
             await self._cancel_all_session_tasks(f"interrupt(intent={intent}): ")
 
@@ -1150,6 +1186,169 @@ class JiuWenClaw:
                     return True
 
         return False
+
+    # ------------------------------------------------------------------
+    # OpenViking integration helpers
+    # ------------------------------------------------------------------
+
+    async def _inject_openviking_memory(self, session_id: str, query: str) -> str:
+        """异步 recall OpenViking 记忆并返回格式化字符串."""
+        if not self._openviking_client or not self._openviking_config:
+            return ""
+
+        try:
+            ov_session_id = open_claw_session_to_ov_storage_id(session_id)
+            agent_id = resolve_agent_id(session_id, None, self._openviking_client.default_agent_id)
+
+            all_memories: list[dict[str, Any]] = []
+            candidate_limit = max(self._openviking_config.recall_limit * 2, 20)
+
+            for target_uri in self._openviking_config.recall_target_uris:
+                try:
+                    result = await self._openviking_client.find(
+                        query,
+                        target_uri=target_uri,
+                        limit=candidate_limit,
+                        score_threshold=self._openviking_config.recall_score_threshold,
+                        agent_id=agent_id,
+                    )
+                    memories = result.get("memories", []) if isinstance(result, dict) else []
+                    all_memories.extend(memories)
+                except Exception as exc:
+                    logger.warning("OpenViking find failed for %s: %s", target_uri, exc)
+
+            # Deduplicate by uri
+            seen: set[str] = set()
+            unique: list[dict[str, Any]] = []
+            for m in all_memories:
+                uri = m.get("uri")
+                if uri and uri not in seen:
+                    seen.add(uri)
+                    unique.append(m)
+
+            # Filter and sort by score descending
+            filtered = [
+                m for m in unique if m.get("score", 0) >= self._openviking_config.recall_score_threshold
+            ]
+            filtered.sort(key=lambda m: m.get("score", 0), reverse=True)
+
+            lines: list[str] = []
+            total_tokens = 0
+            for m in filtered[: self._openviking_config.recall_limit * 2]:
+                uri = m.get("uri", "")
+                text = ""
+                if self._openviking_config.recall_prefer_abstract:
+                    try:
+                        text = await self._openviking_client.overview(uri, agent_id=agent_id)
+                    except Exception:
+                        text = m.get("overview", "") or m.get("abstract", "") or ""
+                    if not text:
+                        try:
+                            text = await self._openviking_client.read(uri, agent_id=agent_id)
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        text = await self._openviking_client.read(uri, agent_id=agent_id)
+                    except Exception:
+                        text = m.get("overview", "") or m.get("abstract", "") or ""
+
+                text = (text or "").strip()
+                if not text:
+                    continue
+
+                if len(text) > self._openviking_config.recall_max_content_chars:
+                    text = text[: self._openviking_config.recall_max_content_chars] + "..."
+
+                line = f"- {uri}: {text}"
+                tokens = max(1, len(line) // 4)
+                if total_tokens + tokens > self._openviking_config.recall_token_budget and lines:
+                    break
+                lines.append(line)
+                total_tokens += tokens
+
+            if not lines:
+                return ""
+
+            return (
+                "<relevant-memories>\n"
+                "The following OpenViking memories may be relevant:\n"
+                + "\n".join(lines)
+                + "\n</relevant-memories>"
+            )
+        except Exception as exc:
+            logger.warning("OpenViking recall failed: %s", exc)
+            return ""
+
+    async def _capture_to_openviking(
+        self,
+        session_id: str,
+        user_query: str,
+        assistant_content: str,
+    ) -> None:
+        """将本轮对话增量写入 OpenViking，并视情况触发异步 commit."""
+        if not self._openviking_client or not self._openviking_config:
+            return
+        if not self._openviking_config.auto_capture:
+            return
+
+        try:
+            ov_session_id = open_claw_session_to_ov_storage_id(session_id)
+            agent_id = resolve_agent_id(session_id, None, self._openviking_client.default_agent_id)
+
+            # Write user message
+            await self._openviking_client.add_session_message(
+                ov_session_id,
+                "user",
+                [{"type": "text", "text": user_query[:self._openviking_config.capture_max_length]}],
+                agent_id=agent_id,
+            )
+            # Write assistant message
+            await self._openviking_client.add_session_message(
+                ov_session_id,
+                "assistant",
+                [{"type": "text", "text": assistant_content[:self._openviking_config.capture_max_length]}],
+                agent_id=agent_id,
+            )
+
+            # Check pending_tokens and trigger async commit
+            session_info = await self._openviking_client.get_session(ov_session_id, agent_id=agent_id)
+            pending_tokens = session_info.get("pending_tokens", 0)
+            if pending_tokens >= self._openviking_config.commit_token_threshold:
+                asyncio.create_task(
+                    self._openviking_client.commit_session(ov_session_id, agent_id=agent_id),
+                    name="ov_commit",
+                )
+                logger.info(
+                    "OpenViking async commit triggered for %s (pending_tokens=%s)",
+                    ov_session_id,
+                    pending_tokens,
+                )
+        except Exception as exc:
+            logger.warning("OpenViking afterTurn capture failed: %s", exc)
+
+    async def before_reset(self, session_id: str) -> None:
+        """在 session reset 前调用，确保未归档消息不丢失."""
+        if self._openviking_client:
+            try:
+                ov_session_id = open_claw_session_to_ov_storage_id(session_id)
+                agent_id = resolve_agent_id(session_id, None, self._openviking_client.default_agent_id)
+                await self._openviking_client.commit_session(ov_session_id, agent_id=agent_id)
+                logger.info("[JiuWenClaw] OpenViking pre-reset commit: %s", ov_session_id)
+            except Exception as exc:
+                logger.warning("OpenViking pre-reset commit failed: %s", exc)
+
+    async def _shutdown_openviking(self) -> None:
+        """停止 OpenViking 本地子进程."""
+        if self._openviking_client:
+            try:
+                await stop_openviking_process(self._workspace_dir)
+                logger.info("[JiuWenClaw] OpenViking local server stopped")
+            except Exception as exc:
+                logger.warning("OpenViking shutdown failed: %s", exc)
+            finally:
+                self._openviking_client = None
+                self._openviking_config = None
 
     async def _handle_user_answer(self, request: AgentRequest) -> AgentResponse:
         """Handle chat.user_answer request, route user answer to evolution approval Future."""
@@ -1413,6 +1612,14 @@ class JiuWenClaw:
             ),
         }
 
+        # OpenViking auto-recall
+        ov_memory_block = ""
+        if self._openviking_client and self._openviking_config and self._openviking_config.auto_capture:
+            ov_memory_block = await self._inject_openviking_memory(session_id, query)
+            if ov_memory_block:
+                inputs["query"] = f"{ov_memory_block}\n\n{inputs['query']}"
+                logger.info("[JiuWenClaw] OpenViking memory injected for session=%s", session_id)
+
         if memory_mode == "local" and self._compaction_manager:
             self._compaction_manager.add_message("user", query)
 
@@ -1502,6 +1709,10 @@ class JiuWenClaw:
             content=assistant_content,
             timestamp=time.time(),
         )
+
+        # OpenViking afterTurn capture
+        await self._capture_to_openviking(session_id, query, assistant_content)
+
         if memory_mode == "cloud":
             if isinstance(content, dict):
                 content_str = content.get("output", str(content))
@@ -1584,6 +1795,14 @@ class JiuWenClaw:
                 language=config_base.get("preferred_language", "zh")
             ),
         }
+
+        # OpenViking auto-recall
+        ov_memory_block = ""
+        if self._openviking_client and self._openviking_config and self._openviking_config.auto_capture:
+            ov_memory_block = await self._inject_openviking_memory(session_id, query)
+            if ov_memory_block:
+                inputs["query"] = f"{ov_memory_block}\n\n{inputs['query']}"
+                logger.info("[JiuWenClaw] OpenViking memory injected for session=%s", session_id)
 
         # supplement 任务：读取现有 todo 待办，拼入 query 让 agent 知道有未完成的任务
         if memory_mode == "local" and self._compaction_manager:
@@ -1709,6 +1928,10 @@ class JiuWenClaw:
         except asyncio.CancelledError:
             logger.info("[JiuWenClaw] 流式处理被中断: request_id=%s", rid)
             raise
+
+        # OpenViking afterTurn capture
+        assistant_message = final_answer_content or "".join(final_answer_chunks)
+        await self._capture_to_openviking(session_id, query, assistant_message)
 
         if memory_mode == "cloud":
             assistant_message = final_answer_content or "".join(final_answer_chunks)

@@ -40,6 +40,11 @@ from jiuwenclaw.agentserver.tools.todo_toolkits import TodoToolkit
 from jiuwenclaw.evolution.service import EvolutionService
 from jiuwenclaw.utils import get_agent_memory_dir, get_workspace_dir
 from jiuwenclaw.config import get_config
+from jiuwenclaw.agentserver.memory.openviking.client import get_global_client
+from jiuwenclaw.agentserver.memory.openviking.session_mapper import (
+    open_claw_session_to_ov_storage_id,
+    resolve_agent_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +198,57 @@ class JiuClawReActAgent(ReActAgent):
         """Set workspace directory and Agent ID."""
         self._workspace_dir = workspace_dir
         self._agent_id = agent_id
+
+    async def _assemble_openviking_context(
+        self,
+        session_id: str,
+    ) -> List[BaseMessage]:
+        """从 OpenViking 获取压缩后的 session 上下文并转为 system messages.
+
+        Returns:
+            包含 archive overview 和 abstracts 的 BaseMessage 列表，若未启用则返回空列表.
+        """
+        client = get_global_client()
+        if not client:
+            return []
+
+        ov_session_id = open_claw_session_to_ov_storage_id(session_id)
+        agent_id = resolve_agent_id(session_id, None, client.default_agent_id)
+
+        try:
+            ctx = await client.get_session_context(
+                ov_session_id,
+                token_budget=128_000,
+                agent_id=agent_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "OpenViking get_session_context failed for %s: %s", ov_session_id, exc
+            )
+            return []
+
+        assembled: List[BaseMessage] = []
+
+        overview = ctx.get("latest_archive_overview") or ""
+        if overview:
+            assembled.append(
+                SystemMessage(
+                    content=f"[Session History Summary]\n{overview}",
+                )
+            )
+
+        pre_abstracts = ctx.get("pre_archive_abstracts") or []
+        if pre_abstracts:
+            lines = []
+            for i, abstract in enumerate(pre_abstracts, start=1):
+                lines.append(f"archive_{i:03d}: {abstract}")
+            assembled.append(
+                SystemMessage(
+                    content="[Archive Index]\n" + "\n".join(lines),
+                )
+            )
+
+        return assembled
 
     def _get_llm(self) -> Model:
         if self._llm is None:
@@ -418,6 +474,11 @@ class JiuClawReActAgent(ReActAgent):
 
         # Build system messages once before loop
         system_messages = self._build_system_messages(session_id)
+
+        # OpenViking assemble: inject compressed session context into system messages
+        ov_assembled = await self._assemble_openviking_context(session_id)
+        if ov_assembled:
+            system_messages = [*ov_assembled, *system_messages]
 
         tools = _deduplicate_tools_by_name(
             await self.ability_manager.list_tool_info()

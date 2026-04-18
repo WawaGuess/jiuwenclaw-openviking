@@ -82,6 +82,15 @@ async def _run(host: str, port: int) -> None:
     finally:
         logger.info("[AgentServer] stopping…")
         await server.stop()
+        # Shutdown OpenViking local server if running
+        try:
+            agent_manager = AgentWebSocketServer.get_agent_manager()
+            if agent_manager is not None:
+                agent = agent_manager.get_agent("default_session")
+                if agent is not None:
+                    await agent._shutdown_openviking()
+        except Exception as exc:
+            logger.warning("[AgentServer] OpenViking shutdown error: %s", exc)
         logger.info("[AgentServer] stopped")
 
 
