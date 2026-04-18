@@ -82,6 +82,28 @@ jiuwenclaw-init
 jiuwenclaw-start
 ```
 
+### 🧠 Enable OpenViking Memory (Optional)
+
+JiuwenClaw supports [OpenViking](https://github.com/volcengine/OpenViking) as an advanced long-term memory backend.
+
+```bash
+# 1. Edit config.yaml
+#    ~/.jiuwenclaw/config/config.yaml
+
+# 2. Add the OpenViking section under memory:
+#    memory:
+#      mode: local
+#      openviking:
+#        enabled: true
+#        base_url: "http://127.0.0.1:9045"
+#        commit_token_threshold: 200
+
+# 3. Restart JiuwenClaw — OpenViking local server will auto-start
+jiuwenclaw-start
+```
+
+See [docs/openviking/README.md](docs/openviking/README.md) for the full integration guide.
+
 ### 💬 How to Use
 
 #### 1️⃣ Conversation Mode
@@ -108,6 +130,7 @@ Set up heartbeat tasks with your to-do items, and JiuwenClaw will wake up on sch
 | [⌨️ CLI Commands](docs/en/CLI.md)                    | Command-line tool usage guide                            |
 | [⏰ Scheduled Tasks](docs/en/ScheduledTasks.md)      | Scheduled task management                                |
 | [🧠 Memory](docs/en/Memory.md)                       | Intelligent memory and learning capabilities             |
+| [🗄️ OpenViking Memory](docs/openviking/README.md)    | OpenViking long-term memory integration guide            |
 | [🌐 Browser Automation](docs/en/Browser.md)          | Web browsing and automation features                     |
 | [📋 Task Planning](docs/en/TaskPlanning.md)          | Chat behavior and task flow                              |
 | [🔄 Skill Self-Evolution](docs/en/SkillSelfEvolution.md) | Mechanism for automatic skill evolution                  |
