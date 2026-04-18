@@ -1,6 +1,8 @@
 # OpenViking 对接方案（officeclaw-openviking 分支）
 
-> 本文档汇总了 JiuwenClaw 与 [OpenViking](https://github.com/volcengine/OpenViking) 上下文数据库的完整对接方案，覆盖架构设计、核心能力、配置说明与快速启动。
+> 本文档汇总了 `officeclaw` 分支与 [OpenViking](https://github.com/volcengine/OpenViking) 上下文数据库的完整对接方案，覆盖架构设计、核心能力、配置说明与快速启动。
+>
+> **适用范围**：`officeclaw` 分支（基于直接 `openjiuwen.ReActAgent`，**无 DeepAgentRail / ContextProcessor 架构**）。
 
 ---
 
@@ -13,7 +15,8 @@
 - [五、配置说明](#五配置说明)
 - [六、快速启动](#六快速启动)
 - [七、日志与调试](#七日志与调试)
-- [八、相关文档索引](#八相关文档索引)
+- [八、与 develop 分支的差异](#八与-develop-分支的差异)
+- [九、相关文档索引](#九相关文档索引)
 
 ---
 
@@ -22,39 +25,38 @@
 OpenViking 是字节跳动火山引擎开源的 **Context Database for AI Agents**，专为 Agent 长期记忆与上下文管理设计。JiuwenClaw 通过本分支实现与 OpenViking 的深度集成，让 Agent 具备：
 
 - **跨会话长期记忆**：自动归档历史对话，并在新会话中召回相关知识
-- **上下文压缩**：利用 OpenViking 的 L0/L1/L2 三层信息模型，显著降低 LLM Token 消耗
-- **自动记忆提取**：对话结束后自动提取 8 类结构化记忆（偏好、任务、知识等）
-- **显式记忆工具**：Agent 可通过工具主动查询、存储、展开记忆档案
+- **上下文压缩**：利用 OpenViking 的 L0/L1/L2 三层信息模型，降低 LLM Token 消耗
+- **自动记忆提取**：对话结束后自动提取结构化记忆（偏好、任务、知识等）
+- **显式记忆工具**：Agent 可通过工具主动查询、存储记忆
 
-> **设计原则**：OpenViking 作为 LLM 上下文的"真相源"，同时保留 `history.json` 作为 UI 后备，确保兼容现有 Web 前端的历史记录读取逻辑。
+> **设计原则**：OpenViking 作为 LLM 上下文的补充记忆层，同时保留 `history.json` 作为 UI 后备，确保兼容现有 Web 前端的历史记录读取逻辑。
 
 ---
 
 ## 二、架构总览
 
-集成采用 **Rail + Processor + Client** 三层架构，挂载在 JiuwenClaw DeepAgent 生命周期中：
+`officeclaw` 分支没有 `DeepAgentRail` / `ContextProcessor` 架构，集成采用**手动 Instrument** 方式，直接在 `interface.py` 的 `JiuWenClaw` 类中嵌入 OpenViking 生命周期调用：
 
 ```
 用户发送消息
-    → DeepAgent.invoke()
-        → OpenVikingMemoryRail.before_invoke()      [异步预取记忆]
-        → 模型推理 / 工具调用
-        → OpenVikingMemoryRail.before_model_call()  [注入记忆到 prompt]
-        → OpenVikingContextProcessor.on_get_context_window()
-              [assemble: 用压缩视图替换原始上下文]
-        → OpenVikingMemoryRail.after_invoke()       [写入消息 + commit 检查]
+    → JiuWenClaw.process_message() / process_message_stream()
+        │
+        ├─▶ _inject_openviking_memory()          [recall：注入相关记忆]
+        │         → 模型推理 / 工具调用
+        ├─▶ _capture_to_openviking()             [afterTurn：写入消息 + commit 检查]
+        │
+        └─▶ before_reset() → commit_session()    [reset 前：同步归档]
 ```
 
 ### 2.1 组件职责
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| **OpenVikingMemoryRail** | `rail.py` | DeepAgentRail 实现：auto-recall、afterTurn capture、commit 触发、显式工具注册 |
-| **OpenVikingContextProcessor** | `processor.py` | ContextEngine Processor 实现：`assemble()` 语义，将完整消息历史替换为 OpenViking 压缩视图 |
 | **OpenVikingClient** | `client.py` | 异步 HTTP 客户端，封装 OpenViking REST API（find/read/write/commit 等） |
 | **ProcessManager** | `process_manager.py` | Local Embedded 模式下启动并监控 OpenViking 子进程 |
 | **SessionMapper** | `session_mapper.py` | Session ID ↔ OpenViking Storage ID 的稳定映射（SHA-256 + 字符安全化） |
 | **Tools** | `tools.py` | 显式工具：`memory_recall`、`memory_store`、`ov_archive_expand` |
+| **JiuWenClaw** | `interface.py` | 核心集成入口：recall / capture / reset / shutdown |
 
 ### 2.2 进程关系
 
@@ -62,9 +64,10 @@ OpenViking 是字节跳动火山引擎开源的 **Context Database for AI Agents
 ┌─────────────────────────────────────────┐
 │           JiuwenClaw AgentServer        │
 │  ┌─────────────────────────────────┐    │
-│  │  OpenVikingMemoryRail (Rail)    │    │
-│  │  OpenVikingContextProcessor     │    │
-│  │  (Processor)                    │    │
+│  │  JiuWenClaw (interface.py)      │    │
+│  │  ├─ _inject_openviking_memory   │    │
+│  │  ├─ _capture_to_openviking      │    │
+│  │  └─ before_reset / _shutdown    │    │
 │  └─────────────────────────────────┘    │
 │              ↓ HTTP (localhost:9045)     │
 │  ┌─────────────────────────────────┐    │
@@ -78,31 +81,29 @@ OpenViking 是字节跳动火山引擎开源的 **Context Database for AI Agents
 
 ## 三、核心能力
 
-### 3.1 assemble —— 上下文压缩替换
+### 3.1 recall —— 自动记忆召回
 
-每轮对话前，Processor 调用 `get_session_context()` 获取 OpenViking 的压缩视图：
+在 `process_message()` / `process_message_stream()` 中，模型调用前执行 `_inject_openviking_memory()`：
 
-- `latest_archive_overview`：当前会话的历史摘要（~2k tokens）
-- `pre_archive_abstracts`：更早会话的归档索引
-- `messages`：最近未归档的原始消息
-
-将这些内容组装为 `SystemMessage` 注入到 LLM 上下文窗口中，**替换掉原始的完整历史消息**，从而大幅降低 token 消耗。
+- 搜索目标 URI：`viking://user/memories`、`viking://agent/memories`
+- 按相关性评分过滤，去重，按 L1 overview → L2 read 顺序获取内容
+- 截断到 `recall_max_content_chars`，并按 `recall_token_budget` 控制总 token
+- 格式化为 `<relevant-memories>` prompt block，追加到用户 query 前
 
 ### 3.2 afterTurn —— 自动写入 + Commit
 
-每轮对话结束后，Rail 的 `after_invoke()` 执行：
+模型输出后执行 `_capture_to_openviking()`：
 
-1. **增量写入**：将本轮新增的 user/assistant 消息通过 `add_session_message()` 写入 OpenViking
+1. **增量写入**：将 user/assistant 消息通过 `add_session_message()` 写入 OpenViking
 2. **阈值检查**：查询 `pending_tokens`，当超过 `commit_token_threshold` 时触发异步 `commit_session()`
-3. **后台压缩**：OpenViking 后台对会话进行摘要、提取 8 类记忆、归档
+3. **后台压缩**：OpenViking 后台对会话进行摘要、提取记忆、归档
 
-### 3.3 auto-recall —— 自动记忆召回
+### 3.3 pre-reset —— 会话重置前同步归档
 
-在 `before_invoke()` 中异步预取，在 `before_model_call()` 中注入：
+`before_reset()` 在 session 重置前调用：
 
-- 搜索目标 URI：`viking://user/memories`、`viking://agent/memories`
-- 按相关性评分过滤，去重，截断，最后格式化为 `<relevant-memories>` prompt block
-- 支持 token 预算控制，防止注入过多内容
+- 同步执行 `commit_session()`，确保未归档消息不丢失
+- 避免 reset 后 pending 消息被丢弃
 
 ### 3.4 显式记忆工具
 
@@ -114,11 +115,16 @@ Agent 可在推理过程中主动调用：
 | `memory_store` | 将结构化信息写入 OpenViking 指定路径 |
 | `ov_archive_expand` | 展开指定 archive 的完整内容（L2 读取） |
 
+### 3.5 生命周期管理
+
+- **启动**：`create_instance()` 中检测 `memory.openviking.enabled`，自动拉起本地 OpenViking 子进程
+- **关闭**：`app_agentserver.py` 的 finally 块中调用 `_shutdown_openviking()`，优雅关闭子进程
+
 ---
 
 ## 四、文件清单
 
-### 新增文件
+### 新增 / 核心文件
 
 ```
 jiuwenclaw/agentserver/memory/openviking/
@@ -127,16 +133,20 @@ jiuwenclaw/agentserver/memory/openviking/
 ├── client.py             # OpenVikingClient HTTP 客户端
 ├── process_manager.py    # Local Embedded 进程生命周期管理
 ├── session_mapper.py     # Session ↔ OV ID 映射
-├── rail.py               # OpenVikingMemoryRail（Rail 实现）
-├── processor.py          # OpenVikingContextProcessor（Processor 实现）
 └── tools.py              # 显式记忆工具
+
+# ⚠️ 以下两个文件为 develop 分支遗留代码，在 officeclaw 分支上未被使用：
+# ├── rail.py               (DeepAgentRail 实现)
+# └── processor.py          (ContextProcessor 实现)
 ```
 
 ### 修改文件
 
 ```
 jiuwenclaw/agentserver/memory/config.py          # 新增 is_openviking_enabled / get_openviking_config
-jiuwenclaw/agentserver/eval_adapter.py           # /reset 接口增加 OpenViking sync commit
+jiuwenclaw/agentserver/interface.py              # 嵌入 _inject / _capture / before_reset / _shutdown
+jiuwenclaw/app_agentserver.py                    # shutdown hook
+jiuwenclaw/agentserver/eval_adapter.py           # /reset 接口增加 sync commit
 ```
 
 ### 测试文件
@@ -225,18 +235,13 @@ jiuwenclaw-start
 服务启动后，观察日志中应出现：
 
 ```
-[INFO] OpenViking local server started on port 9045
+[INFO] [JiuWenClaw] OpenViking local server ready
 [INFO] OpenViking client initialized: http://127.0.0.1:9045
-[INFO] [OpenVikingMemoryRail] Registered tool: memory_recall
-[INFO] [OpenVikingMemoryRail] Registered tool: memory_store
-[INFO] [OpenVikingMemoryRail] Registered tool: ov_archive_expand
 ```
 
 发送一条测试消息，日志中应出现：
 
 ```
-[INFO] [OpenVikingMemoryRail] before_invoke called
-[INFO] [OpenVikingMemoryRail] before_model_call injected N memories
 [INFO] OpenViking async commit triggered for <session_id> (pending_tokens=xxx)
 ```
 
@@ -275,7 +280,22 @@ OpenViking 组件的 DEBUG 日志会输出每次 find/read/write/commit 的请�
 
 ---
 
-## 八、相关文档索引
+## 八、与 develop 分支的差异
+
+| 差异点 | develop 分支 | officeclaw 分支（本分支） |
+|--------|-------------|-------------------------|
+| **架构** | `DeepAgentRail` + `ContextProcessor` | 手动 instrument（直接方法调用） |
+| **接入文件** | `interface_deep.py` + `deep_agent/` | `interface.py` |
+| **recall** | `OpenVikingMemoryRail.before_invoke() / before_model_call()` | `_inject_openviking_memory()` |
+| **capture** | `OpenVikingMemoryRail.after_invoke()` | `_capture_to_openviking()` |
+| **assemble** | `OpenVikingContextProcessor.on_get_context_window()` | **未实现**（officeclaw 无 Processor 机制） |
+| **工具注册** | Rail 内自动注册 | `tools.py` 显式装饰器注册 |
+
+> `rail.py` 与 `processor.py` 虽然存在于本分支的代码目录中，但因 `officeclaw` 分支没有对应的 `DeepAgent` 和 `ContextEngine` 基础设施，**这两个文件未被实际加载和使用**。
+
+---
+
+## 九、相关文档索引
 
 | 文档 | 内容 |
 |------|------|
@@ -290,5 +310,5 @@ OpenViking 组件的 DEBUG 日志会输出每次 find/read/write/commit 的请�
 ---
 
 <p align="center">
-  <sub>📖 详细源码实现请参考 <code>jiuwenclaw/agentserver/memory/openviking/</code> 目录</sub>
+  <sub>📖 详细源码实现请参考 <code>jiuwenclaw/agentserver/interface.py</code> 中的 OpenViking 相关方法</sub>
 </p>
