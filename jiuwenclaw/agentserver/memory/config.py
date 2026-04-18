@@ -208,13 +208,13 @@ def get_memory_mode(config: Optional[Dict[str, Any]] = None) -> str:
 
 def is_openviking_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
     """Check if OpenViking local integration is enabled."""
-    memory_cfg = (config or _load_config()).get("memory", {})
+    memory_cfg = (config if config is not None else _load_config()).get("memory", {})
     ov_cfg = memory_cfg.get("openviking", {})
     return bool(ov_cfg.get("enabled", False))
 
 
 def get_openviking_config(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Get OpenViking configuration under memory.openviking."""
-    memory_cfg = (config or _load_config()).get("memory", {})
+    memory_cfg = (config if config is not None else _load_config()).get("memory", {})
     ov_cfg = memory_cfg.get("openviking", {})
     return dict(ov_cfg) if ov_cfg else {}
