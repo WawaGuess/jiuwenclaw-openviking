@@ -2112,8 +2112,12 @@ class JiuWenClaw:
                         return {
                             "event_type": "context.usage",
                             "input_tokens": payload.get("input_tokens"),
+                            "output_tokens": payload.get("output_tokens"),
+                            "total_tokens": payload.get("total_tokens"),
+                            "used_tokens": payload.get("used_tokens"),
                             "limit_tokens": payload.get("limit_tokens"),
                             "usage_percent": payload.get("usage_percent"),
+                            "call_count": payload.get("call_count"),
                         }
                     return None
 

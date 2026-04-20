@@ -187,6 +187,7 @@ class JiuClawReActAgent(ReActAgent):
         self._pending_auto_evolution_history: Optional[List[Any]] = None
         self._pending_approvals: Dict[str, asyncio.Future] = {}  # request_id -> Future (权限审批)
         self._pending_permission_meta: Dict[str, dict] = {}  # request_id -> {tool_name, tool_args}
+        self._usage_accumulator: Optional[Dict[str, Any]] = None  # ReAct 多轮 LLM 调用 token 累计
         super().__init__(card)
         self._stream_tasks: set[asyncio.Task] = set()
         self._pause_events: dict[str, asyncio.Event] = {}  # task_key -> event
@@ -488,172 +489,183 @@ class JiuClawReActAgent(ReActAgent):
         await self._fix_incomplete_tool_context(context)
 
         # ReAct loop
-        for iteration in range(self._config.max_iterations):
-            # Pause checkpoint: block here if paused until resume
-            if _pause_event is not None:
-                await _pause_event.wait()
-
-            logger.info(
-                "session %s, ReAct iteration %d/%d",
-                session_id,
-                iteration + 1,
-                self._config.max_iterations,
-            )
-
-            context_window = await context.get_context_window(
-                system_messages=[],
-                tools=tools if tools else None,
-            )
-
-            history_messages = context_window.get_messages()
-            history_snapshot = list(history_messages)
-            # Filter out SystemMessage from history to avoid "System message must be at the beginning" error
-            history_messages = [m for m in history_messages if not isinstance(m, SystemMessage)]
-            messages = [*system_messages, *history_messages]
-
-            compression_to_show = []
-            uncompressed = []
-            for message in messages:
-                if isinstance(message, OffloadMixin):
-                    original_message = await context.reloader_tool().invoke(
-                        inputs={
-                            "offload_handle": message.offload_handle,
-                            "offload_type": message.offload_type
-                        }
-                    )
-                    compression_to_show.append((message, original_message))
-                else:
-                    uncompressed.append(message)
-            await self._emit_context_compression(session, compression_to_show, uncompressed)
-
-            try:
-                ai_message = await self._call_llm(
-                    messages,
-                    context_window.get_tools() or None,
-                    session,  # Pass session for streaming
+        self._usage_accumulator = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "call_count": 0,
+        }
+        try:
+            for iteration in range(self._config.max_iterations):
+                # Pause checkpoint: block here if paused until resume
+                if _pause_event is not None:
+                    await _pause_event.wait()
+    
+                logger.info(
+                    "session %s, ReAct iteration %d/%d",
+                    session_id,
+                    iteration + 1,
+                    self._config.max_iterations,
                 )
-                if session is not None:
-                    await self._emit_context_usage(session, ai_message)
-            except Exception as e:
-                logger.error(f"[JiuwenClaw] 尝试修复上下文")
-                await self._fix_incomplete_tool_context(context)
+    
                 context_window = await context.get_context_window(
                     system_messages=[],
                     tools=tools if tools else None,
                 )
+    
                 history_messages = context_window.get_messages()
                 history_snapshot = list(history_messages)
                 # Filter out SystemMessage from history to avoid "System message must be at the beginning" error
                 history_messages = [m for m in history_messages if not isinstance(m, SystemMessage)]
                 messages = [*system_messages, *history_messages]
-                ai_message = await self._call_llm(
-                    messages,
-                    context_window.get_tools() or None,
-                    session,  # Pass session for streaming
-                )
-                if session is not None:
-                    await self._emit_context_usage(session, ai_message)
-
-            # Pause checkpoint: after LLM returns, before tool execution
-            if _pause_event is not None:
-                await _pause_event.wait()
-
-            if ai_message.tool_calls:
-                # Emit tool_call event
-                if session is not None:
-                    for tc in ai_message.tool_calls:
-                        await self._emit_tool_call(session, tc)
-
-                # ---- 权限检查：在执行工具前逐一检查权限 ----
-
-                allowed_tool_calls, denied_results = await check_tool_permissions(
-                    ai_message.tool_calls,
-                    channel_id=TOOL_PERMISSION_CHANNEL_ID.get(),
-                    session_id=session_id or None,
-                    session=session,
-                    request_approval_callback=self._request_permission_approval,
-                )
-
-                # Add assistant message to context before tool execution
-                ai_msg_for_context = AssistantMessage(
-                    content=ai_message.content,
-                    tool_calls=ai_message.tool_calls,
-                )
-                await context.add_messages(ai_msg_for_context)
-
-                tool_messages_added = False
-                try:
-                    # 先把被拒绝的工具调用写入 ToolMessage
-                    from openjiuwen.core.foundation.llm import ToolMessage as _ToolMsg
-                    for tc, deny_msg in denied_results:
-                        tool_call_id = getattr(tc, "id", "")
-                        await context.add_messages(_ToolMsg(
-                            content=deny_msg,
-                            tool_call_id=tool_call_id,
-                        ))
-                        if session is not None:
-                            await self._emit_tool_result(session, tc, deny_msg)
-
-                    # 执行被允许的工具调用
-                    if allowed_tool_calls:
-                        results = await self.ability_manager.execute(
-                            allowed_tool_calls, session
+    
+                compression_to_show = []
+                uncompressed = []
+                for message in messages:
+                    if isinstance(message, OffloadMixin):
+                        original_message = await context.reloader_tool().invoke(
+                            inputs={
+                                "offload_handle": message.offload_handle,
+                                "offload_type": message.offload_type
+                            }
                         )
-
-                        for i, (_result, tool_msg) in enumerate(results):
-                            tc = allowed_tool_calls[i] if i < len(allowed_tool_calls) else None
-                            if tc is not None:
-                                tool_msg = self._maybe_inject_body_experience(tc, tool_msg)
-                            await context.add_messages(tool_msg)
-                            if session is not None:
-                                await self._emit_tool_result(session, tc, _result)
-                    
-                    tool_messages_added = True
-
-                    # Detect if todo tool was called, emit todo.updated if so
-                    todo_called = any(
-                        tc.name in _TODO_TOOL_NAMES for tc in ai_message.tool_calls
+                        compression_to_show.append((message, original_message))
+                    else:
+                        uncompressed.append(message)
+                await self._emit_context_compression(session, compression_to_show, uncompressed)
+    
+                try:
+                    ai_message = await self._call_llm(
+                        messages,
+                        context_window.get_tools() or None,
+                        session,  # Pass session for streaming
                     )
-                    if todo_called and session is not None and session_id:
-                        await self._emit_todo_updated(session, session_id)
-                except (Exception, asyncio.CancelledError):
-                    # On exception or cancellation, add placeholder tool messages to keep context valid
-                    if not tool_messages_added:
-                        from openjiuwen.core.foundation.llm import ToolMessage
+                    if session is not None:
+                        await self._accumulate_context_usage(ai_message)
+                except Exception as e:
+                    logger.error(f"[JiuwenClaw] 尝试修复上下文")
+                    await self._fix_incomplete_tool_context(context)
+                    context_window = await context.get_context_window(
+                        system_messages=[],
+                        tools=tools if tools else None,
+                    )
+                    history_messages = context_window.get_messages()
+                    history_snapshot = list(history_messages)
+                    # Filter out SystemMessage from history to avoid "System message must be at the beginning" error
+                    history_messages = [m for m in history_messages if not isinstance(m, SystemMessage)]
+                    messages = [*system_messages, *history_messages]
+                    ai_message = await self._call_llm(
+                        messages,
+                        context_window.get_tools() or None,
+                        session,  # Pass session for streaming
+                    )
+                    if session is not None:
+                        await self._accumulate_context_usage(ai_message)
+    
+                # Pause checkpoint: after LLM returns, before tool execution
+                if _pause_event is not None:
+                    await _pause_event.wait()
+    
+                if ai_message.tool_calls:
+                    # Emit tool_call event
+                    if session is not None:
                         for tc in ai_message.tool_calls:
+                            await self._emit_tool_call(session, tc)
+    
+                    # ---- 权限检查：在执行工具前逐一检查权限 ----
+    
+                    allowed_tool_calls, denied_results = await check_tool_permissions(
+                        ai_message.tool_calls,
+                        channel_id=TOOL_PERMISSION_CHANNEL_ID.get(),
+                        session_id=session_id or None,
+                        session=session,
+                        request_approval_callback=self._request_permission_approval,
+                    )
+    
+                    # Add assistant message to context before tool execution
+                    ai_msg_for_context = AssistantMessage(
+                        content=ai_message.content,
+                        tool_calls=ai_message.tool_calls,
+                    )
+                    await context.add_messages(ai_msg_for_context)
+    
+                    tool_messages_added = False
+                    try:
+                        # 先把被拒绝的工具调用写入 ToolMessage
+                        from openjiuwen.core.foundation.llm import ToolMessage as _ToolMsg
+                        for tc, deny_msg in denied_results:
                             tool_call_id = getattr(tc, "id", "")
-                            error_msg = f"Tool execution interrupted or failed: {tc.name}"
-                            await context.add_messages(ToolMessage(
-                                content=error_msg,
-                                tool_call_id=tool_call_id
+                            await context.add_messages(_ToolMsg(
+                                content=deny_msg,
+                                tool_call_id=tool_call_id,
                             ))
-                    raise
-            else:
-                # No tool calls: add assistant message directly to context
-                ai_msg_for_context = AssistantMessage(
-                    content=ai_message.content,
-                    tool_calls=ai_message.tool_calls,
-                )
-                await context.add_messages(ai_msg_for_context)
-
-                # Store auto-scan context for stream() to handle
-                if (
-                    self._evolution_service is not None
-                    and self._evolution_service.auto_scan
-                    and history_snapshot
-                ):
-                    self._pending_auto_evolution_history = list(history_snapshot)
-
+                            if session is not None:
+                                await self._emit_tool_result(session, tc, deny_msg)
+    
+                        # 执行被允许的工具调用
+                        if allowed_tool_calls:
+                            results = await self.ability_manager.execute(
+                                allowed_tool_calls, session
+                            )
+    
+                            for i, (_result, tool_msg) in enumerate(results):
+                                tc = allowed_tool_calls[i] if i < len(allowed_tool_calls) else None
+                                if tc is not None:
+                                    tool_msg = self._maybe_inject_body_experience(tc, tool_msg)
+                                await context.add_messages(tool_msg)
+                                if session is not None:
+                                    await self._emit_tool_result(session, tc, _result)
+                        
+                        tool_messages_added = True
+    
+                        # Detect if todo tool was called, emit todo.updated if so
+                        todo_called = any(
+                            tc.name in _TODO_TOOL_NAMES for tc in ai_message.tool_calls
+                        )
+                        if todo_called and session is not None and session_id:
+                            await self._emit_todo_updated(session, session_id)
+                    except (Exception, asyncio.CancelledError):
+                        # On exception or cancellation, add placeholder tool messages to keep context valid
+                        if not tool_messages_added:
+                            from openjiuwen.core.foundation.llm import ToolMessage
+                            for tc in ai_message.tool_calls:
+                                tool_call_id = getattr(tc, "id", "")
+                                error_msg = f"Tool execution interrupted or failed: {tc.name}"
+                                await context.add_messages(ToolMessage(
+                                    content=error_msg,
+                                    tool_call_id=tool_call_id
+                                ))
+                        raise
+                else:
+                    # No tool calls: add assistant message directly to context
+                    ai_msg_for_context = AssistantMessage(
+                        content=ai_message.content,
+                        tool_calls=ai_message.tool_calls,
+                    )
+                    await context.add_messages(ai_msg_for_context)
+    
+                    # Store auto-scan context for stream() to handle
+                    if (
+                        self._evolution_service is not None
+                        and self._evolution_service.auto_scan
+                        and history_snapshot
+                    ):
+                        self._pending_auto_evolution_history = list(history_snapshot)
+    
+                    return {
+                        "output": ai_message.content,
+                        "result_type": "answer",
+                        "_streamed": session is not None,  # Mark if content was streamed
+                    }
+    
                 return {
-                    "output": ai_message.content,
-                    "result_type": "answer",
-                    "_streamed": session is not None,  # Mark if content was streamed
+                    "output": "Max iterations reached without completion",
+                    "result_type": "error",
                 }
-
-        return {
-            "output": "Max iterations reached without completion",
-            "result_type": "error",
-        }
+        finally:
+            if session is not None and self._usage_accumulator is not None:
+                await self._emit_accumulated_context_usage(session)
+            self._usage_accumulator = None
 
     async def stream(
         self,
@@ -1152,6 +1164,74 @@ class JiuClawReActAgent(ReActAgent):
             )
         except Exception:
             logger.debug("context_usage emit failed", exc_info=True)
+
+    async def _accumulate_context_usage(self, ai_message: Any) -> None:
+        """Accumulate LLM usage metadata across ReAct iterations."""
+        if self._usage_accumulator is None:
+            return
+        usage = getattr(ai_message, "usage_metadata", None)
+        input_t = _read_nonneg_usage_int(usage, "input_tokens", "prompt_tokens") or 0
+        output_t = _read_nonneg_usage_int(usage, "output_tokens", "completion_tokens") or 0
+        total_t = _read_nonneg_usage_int(usage, "total_tokens")
+
+        self._usage_accumulator["input_tokens"] += input_t
+        self._usage_accumulator["output_tokens"] += output_t
+        if total_t is not None:
+            self._usage_accumulator["total_tokens"] += total_t
+        self._usage_accumulator["call_count"] += 1
+
+        logger.info(
+            "[ReAct] iteration usage: input=%s, output=%s, total=%s (call #%s)",
+            input_t, output_t, total_t, self._usage_accumulator["call_count"],
+        )
+
+    async def _emit_accumulated_context_usage(self, session: Session) -> None:
+        """Emit aggregated context window usage after ReAct loop completes."""
+        try:
+            raw_limit = get_config().get("react", {}).get(
+                "context_window_limit_tokens", _DEFAULT_CONTEXT_WINDOW_LIMIT_TOKENS
+            )
+            limit_tokens = _coerce_context_window_limit_tokens(raw_limit)
+
+            acc = self._usage_accumulator
+            input_tokens = acc["input_tokens"] if acc["input_tokens"] > 0 else None
+            output_tokens = acc["output_tokens"] if acc["output_tokens"] > 0 else None
+            total_tokens = acc["total_tokens"] if acc["total_tokens"] > 0 else None
+            call_count = acc["call_count"]
+
+            used_tokens = (input_tokens or 0) + (output_tokens or 0)
+            if total_tokens:
+                used_tokens = max(used_tokens, total_tokens)
+
+            has_usage = input_tokens is not None or output_tokens is not None or total_tokens is not None
+            usage_percent = (
+                round(min(100.0, used_tokens / limit_tokens * 100), 1)
+                if has_usage and limit_tokens > 0
+                else None
+            )
+
+            logger.info(
+                "[ReAct] aggregated usage: input=%s, output=%s, total=%s, calls=%s, percent=%s%%",
+                input_tokens, output_tokens, total_tokens, call_count, usage_percent,
+            )
+
+            await session.write_stream(
+                OutputSchema(
+                    type="context.usage",
+                    index=0,
+                    payload={
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "total_tokens": total_tokens,
+                        "used_tokens": used_tokens if has_usage else None,
+                        "limit_tokens": limit_tokens,
+                        "usage_percent": usage_percent,
+                        "call_count": call_count,
+                    },
+                )
+            )
+        except Exception:
+            logger.debug("accumulated context_usage emit failed", exc_info=True)
 
     async def _fix_incomplete_tool_context(self, context: Any) -> None:
         """Validate and fix incomplete context messages before entering ReAct loop.
