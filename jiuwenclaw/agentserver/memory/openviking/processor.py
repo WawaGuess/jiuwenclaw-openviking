@@ -1,5 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 
+# LEGACY NOTICE:
+# 本文件仅在 develop 分支（使用 DeepAgent + ContextEngine 运行时）中生效。
+# officeclaw 分支通过 interface.py / react_agent.py 手动注入 OpenViking，
+# 不经过 ContextProcessor 管道。保留本文件仅作分支合并兼容，无需维护。
+
 """OpenViking ContextProcessor — implements assemble() semantics."""
 
 from __future__ import annotations

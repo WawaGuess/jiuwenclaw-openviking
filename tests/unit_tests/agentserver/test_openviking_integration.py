@@ -11,9 +11,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from openjiuwen.core.foundation.llm import SystemMessage, UserMessage
+from openjiuwen.core.foundation.llm import SystemMessage, UserMessage, AssistantMessage, ToolMessage
 
 from jiuwenclaw.agentserver.memory.openviking.config import OpenVikingConfig
+from jiuwenclaw.agentserver.memory.openviking.session_mapper import (
+    open_claw_session_to_ov_storage_id,
+    persist_session_mapping,
+    resolve_original_session_id,
+)
 
 import jiuwenclaw.agentserver.interface as _interface_module
 
@@ -539,3 +544,357 @@ class TestOpenVikingEndToEndFlow:
         mock_jiuwenclaw._openviking_client = mock_ov_client
         await mock_jiuwenclaw.before_reset("sess_123")
         mock_ov_client.commit_session.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# _sanitize_echoed_memory_blocks (interface.py)
+# ---------------------------------------------------------------------------
+
+class TestSanitizeEchoedMemoryBlocks:
+    """Test memory block echo sanitization in JiuWenClaw._sanitize_echoed_memory_blocks."""
+
+    @staticmethod
+    def test_removes_relevant_memories_block():
+        text = (
+            "Some answer\n"
+            "<relevant-memories>\n"
+            "The following OpenViking memories may be relevant:\n"
+            "- viking://foo: bar\n"
+            "</relevant-memories>\n"
+            "More answer"
+        )
+        result = _interface_module.JiuWenClaw._sanitize_echoed_memory_blocks(text)
+        assert "<relevant-memories>" not in result
+        assert "</relevant-memories>" not in result
+        assert "Some answer" in result
+        assert "More answer" in result
+
+    @staticmethod
+    def test_case_insensitive_match():
+        text = "<RELEVANT-MEMORIES>foo</RELEVANT-MEMORIES>"
+        result = _interface_module.JiuWenClaw._sanitize_echoed_memory_blocks(text)
+        assert result.strip() == ""
+
+    @staticmethod
+    def test_multiline_block():
+        text = "start\n<relevant-memories>\nline1\nline2\n</relevant-memories>\nend"
+        result = _interface_module.JiuWenClaw._sanitize_echoed_memory_blocks(text)
+        assert "<relevant-memories>" not in result
+        assert "start" in result
+        assert "end" in result
+
+    @staticmethod
+    def test_empty_and_none_input():
+        assert _interface_module.JiuWenClaw._sanitize_echoed_memory_blocks("") == ""
+        assert _interface_module.JiuWenClaw._sanitize_echoed_memory_blocks("no block") == "no block"
+
+
+# ---------------------------------------------------------------------------
+# _capture_to_openviking with full_messages (interface.py)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+class TestCaptureWithFullMessages:
+    """Test _capture_to_openviking full_messages parameter."""
+
+    @staticmethod
+    async def test_writes_full_message_stream(mock_jiuwenclaw, ov_config, mock_ov_client):
+        """Should write all roles from full_messages list."""
+        mock_jiuwenclaw._openviking_client = mock_ov_client
+        mock_jiuwenclaw._openviking_config = ov_config
+
+        full_msgs = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "tool", "content": "result", "tool_call_id": "tc1"},
+        ]
+        await mock_jiuwenclaw._capture_to_openviking("sess", "q", "a", full_msgs)
+
+        assert mock_ov_client.add_session_message.call_count == 3
+        roles = [call[0][1] for call in mock_ov_client.add_session_message.call_args_list]
+        assert roles == ["user", "assistant", "tool"]
+
+    @staticmethod
+    async def test_sanitizes_assistant_in_full_messages(mock_jiuwenclaw, ov_config, mock_ov_client):
+        """Should strip echoed memory blocks from assistant content in full_messages."""
+        mock_jiuwenclaw._openviking_client = mock_ov_client
+        mock_jiuwenclaw._openviking_config = ov_config
+
+        full_msgs = [
+            {"role": "assistant", "content": "<relevant-memories>foo</relevant-memories>answer"},
+        ]
+        await mock_jiuwenclaw._capture_to_openviking("sess", "q", "a", full_msgs)
+
+        args = mock_ov_client.add_session_message.call_args
+        assert "<relevant-memories>" not in args[0][2][0]["text"]
+        assert "answer" in args[0][2][0]["text"]
+
+    @staticmethod
+    async def test_fallback_to_user_query_when_full_messages_none(mock_jiuwenclaw, ov_config, mock_ov_client):
+        """Should fallback to user_query + assistant_content when full_messages is None."""
+        mock_jiuwenclaw._openviking_client = mock_ov_client
+        mock_jiuwenclaw._openviking_config = ov_config
+
+        await mock_jiuwenclaw._capture_to_openviking("sess", "user_q", "assistant_a", None)
+
+        assert mock_ov_client.add_session_message.call_count == 2
+        assert mock_ov_client.add_session_message.call_args_list[0][0][1] == "user"
+        assert mock_ov_client.add_session_message.call_args_list[1][0][1] == "assistant"
+
+
+# ---------------------------------------------------------------------------
+# _serialize_messages_for_capture (react_agent.py)
+# ---------------------------------------------------------------------------
+
+class TestSerializeMessagesForCapture:
+    """Test JiuClawReActAgent._serialize_messages_for_capture."""
+
+    @staticmethod
+    def test_serializes_user_and_assistant():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        msgs = [
+            UserMessage(content="hello"),
+            AssistantMessage(content="hi", tool_calls=[]),
+        ]
+        result = JiuClawReActAgent._serialize_messages_for_capture(msgs)
+        assert result == [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+        ]
+
+    @staticmethod
+    def test_includes_tool_calls_in_assistant():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        tc = MagicMock()
+        tc.name = "search"
+        tc.args = {"q": "test"}
+        msgs = [
+            AssistantMessage(content="", tool_calls=[tc]),
+        ]
+        result = JiuClawReActAgent._serialize_messages_for_capture(msgs)
+        assert result[0]["role"] == "assistant"
+        assert "[tool_call] search" in result[0]["content"]
+
+    @staticmethod
+    def test_serializes_tool_message():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        msgs = [
+            ToolMessage(content="result", tool_call_id="tc1"),
+        ]
+        result = JiuClawReActAgent._serialize_messages_for_capture(msgs)
+        assert result[0]["role"] == "tool"
+        assert result[0]["content"] == "result"
+        assert result[0]["tool_call_id"] == "tc1"
+
+    @staticmethod
+    def test_skips_system_messages():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        msgs = [
+            SystemMessage(content="sys"),
+            UserMessage(content="hello"),
+        ]
+        result = JiuClawReActAgent._serialize_messages_for_capture(msgs)
+        assert len(result) == 1
+        assert result[0]["role"] == "user"
+
+    @staticmethod
+    def test_skips_empty_content():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        msgs = [
+            UserMessage(content="  "),
+            AssistantMessage(content="", tool_calls=[]),
+        ]
+        result = JiuClawReActAgent._serialize_messages_for_capture(msgs)
+        assert result == []
+
+
+# ---------------------------------------------------------------------------
+# _compact_context_for_openviking (react_agent.py)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+class TestCompactContextForOpenViking:
+    """Test JiuClawReActAgent._compact_context_for_openviking."""
+
+    @staticmethod
+    async def test_compacts_old_history():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        agent = MagicMock(spec=JiuClawReActAgent)
+        agent._compact_context_for_openviking = JiuClawReActAgent._compact_context_for_openviking
+
+        # Simulate a context with old messages + current user message
+        old_msgs = [
+            SystemMessage(content="sys"),
+            UserMessage(content="old question"),
+            AssistantMessage(content="old answer", tool_calls=[]),
+            UserMessage(content="current question"),
+        ]
+        context = MagicMock()
+        context.messages = old_msgs
+
+        await agent._compact_context_for_openviking(agent, context)
+
+        # Should keep SystemMessage + last UserMessage only
+        assert len(context.messages) == 2
+        assert isinstance(context.messages[0], SystemMessage)
+        assert isinstance(context.messages[1], UserMessage)
+        assert context.messages[1].content == "current question"
+
+    @staticmethod
+    async def test_noop_when_no_messages_attr():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        agent = MagicMock(spec=JiuClawReActAgent)
+        agent._compact_context_for_openviking = JiuClawReActAgent._compact_context_for_openviking
+
+        context = MagicMock()
+        del context.messages  # No messages attribute
+
+        # Should not raise
+        await agent._compact_context_for_openviking(agent, context)
+
+    @staticmethod
+    async def test_noop_when_only_current_messages():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        agent = MagicMock(spec=JiuClawReActAgent)
+        agent._compact_context_for_openviking = JiuClawReActAgent._compact_context_for_openviking
+
+        context = MagicMock()
+        context.messages = [
+            SystemMessage(content="sys"),
+            UserMessage(content="current"),
+        ]
+
+        await agent._compact_context_for_openviking(agent, context)
+        # Length unchanged
+        assert len(context.messages) == 2
+
+
+# ---------------------------------------------------------------------------
+# _assemble_openviking_context caching (react_agent.py)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+class TestAssembleOpenVikingCache:
+    """Test TTL caching in _assemble_openviking_context."""
+
+    @staticmethod
+    async def test_cache_hit_returns_same_result():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        client = MagicMock()
+        client.default_agent_id = "default"
+        client.get_session_context = AsyncMock(return_value={
+            "latest_archive_overview": "Overview",
+            "pre_archive_abstracts": [],
+        })
+
+        with patch("jiuwenclaw.agentserver.react_agent.get_global_client", return_value=client):
+            agent = MagicMock(spec=JiuClawReActAgent)
+            agent._assemble_openviking_context = JiuClawReActAgent._assemble_openviking_context
+            agent._ov_assemble_cache = {}
+            agent._ov_assemble_cache_ttl = 5.0
+
+            result1 = await agent._assemble_openviking_context(agent, "sess_123")
+            result2 = await agent._assemble_openviking_context(agent, "sess_123")
+
+            # Should only call RPC once
+            assert client.get_session_context.await_count == 1
+            assert result1 == result2
+
+    @staticmethod
+    async def test_cache_miss_after_ttl_expired():
+        import time
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        client = MagicMock()
+        client.default_agent_id = "default"
+        client.get_session_context = AsyncMock(return_value={
+            "latest_archive_overview": "Overview",
+            "pre_archive_abstracts": [],
+        })
+
+        with patch("jiuwenclaw.agentserver.react_agent.get_global_client", return_value=client):
+            agent = MagicMock(spec=JiuClawReActAgent)
+            agent._assemble_openviking_context = JiuClawReActAgent._assemble_openviking_context
+            agent._ov_assemble_cache = {}
+            agent._ov_assemble_cache_ttl = 0.0  # Immediate expiry
+
+            await agent._assemble_openviking_context(agent, "sess_123")
+            await agent._assemble_openviking_context(agent, "sess_123")
+
+            # Should call RPC twice because TTL is 0
+            assert client.get_session_context.await_count == 2
+
+    @staticmethod
+    async def test_cache_isolated_by_session():
+        from jiuwenclaw.agentserver.react_agent import JiuClawReActAgent
+        client = MagicMock()
+        client.default_agent_id = "default"
+        client.get_session_context = AsyncMock(return_value={
+            "latest_archive_overview": "Overview",
+            "pre_archive_abstracts": [],
+        })
+
+        with patch("jiuwenclaw.agentserver.react_agent.get_global_client", return_value=client):
+            agent = MagicMock(spec=JiuClawReActAgent)
+            agent._assemble_openviking_context = JiuClawReActAgent._assemble_openviking_context
+            agent._ov_assemble_cache = {}
+            agent._ov_assemble_cache_ttl = 5.0
+
+            await agent._assemble_openviking_context(agent, "sess_a")
+            await agent._assemble_openviking_context(agent, "sess_b")
+
+            # Two different sessions = two RPC calls
+            assert client.get_session_context.await_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Session ID mapping readability (session_mapper.py)
+# ---------------------------------------------------------------------------
+
+class TestSessionIdMapping:
+    """Test improved session ID mapping with short hash + readable prefix."""
+
+    @staticmethod
+    def test_uuid_session_id_unchanged():
+        uuid_sess = "550e8400-E29b-41d4-a716-446655440000"
+        result = open_claw_session_to_ov_storage_id(uuid_sess)
+        assert result == uuid_sess.lower()
+
+    @staticmethod
+    def test_non_uuid_gets_prefix_and_short_hash():
+        result = open_claw_session_to_ov_storage_id("session_abc_123")
+        assert "--" in result
+        prefix, short_hash = result.split("--", 1)
+        assert prefix == "session_abc_123"
+        assert len(short_hash) == 12
+        assert all(c in "0123456789abcdef" for c in short_hash)
+
+    @staticmethod
+    def test_long_non_uuid_truncates_prefix():
+        long_id = "a" * 100
+        result = open_claw_session_to_ov_storage_id(long_id)
+        prefix, _ = result.split("--", 1)
+        assert len(prefix) == 20
+
+    @staticmethod
+    def test_persist_and_resolve_roundtrip(tmp_path):
+        workspace = str(tmp_path)
+        original = "my_session_123"
+        ov_id = open_claw_session_to_ov_storage_id(original)
+
+        persist_session_mapping(workspace, original, ov_id)
+        resolved = resolve_original_session_id(workspace, ov_id)
+
+        assert resolved == original
+
+    @staticmethod
+    def test_resolve_returns_none_for_unknown_id(tmp_path):
+        workspace = str(tmp_path)
+        assert resolve_original_session_id(workspace, "unknown--abc123") is None
+
+    @staticmethod
+    def test_persist_overwrites_existing_mapping(tmp_path):
+        workspace = str(tmp_path)
+        ov_id = "prefix--hash123"
+        persist_session_mapping(workspace, "old_value", ov_id)
+        persist_session_mapping(workspace, "new_value", ov_id)
+        assert resolve_original_session_id(workspace, ov_id) == "new_value"

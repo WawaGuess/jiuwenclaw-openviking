@@ -3,6 +3,8 @@
 """Session ID mapping between JiuwenClaw and OpenViking AGFS."""
 
 import hashlib
+import json
+import os
 import re
 
 # UUID pattern
@@ -13,6 +15,46 @@ _OPENVIKING_OV_SESSION_UUID = re.compile(
 # Characters unsafe for AGFS paths
 _UNSAFE_PATH_CHARS = re.compile(r'[\\/:<>"|?*\x00-\x1f]')
 
+# Session mapping persistence
+_SESSION_MAP_FILE = "session_map.json"
+
+
+def _get_session_map_path(workspace_dir: str) -> str:
+    path = os.path.join(workspace_dir, ".openviking")
+    os.makedirs(path, exist_ok=True)
+    return os.path.join(path, _SESSION_MAP_FILE)
+
+
+def persist_session_mapping(workspace_dir: str, original: str, ov_id: str) -> None:
+    """持久化原始 session_id 到 OpenViking storage_id 的映射."""
+    path = _get_session_map_path(workspace_dir)
+    mapping = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                mapping = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            mapping = {}
+    mapping[ov_id] = original
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+def resolve_original_session_id(workspace_dir: str, ov_id: str) -> str | None:
+    """从持久化映射中反向查询原始 session_id."""
+    path = _get_session_map_path(workspace_dir)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            mapping = json.load(f)
+        return mapping.get(ov_id)
+    except (json.JSONDecodeError, OSError):
+        return None
+
 
 def open_claw_session_to_ov_storage_id(
     session_id: str | None,
@@ -20,11 +62,11 @@ def open_claw_session_to_ov_storage_id(
 ) -> str:
     """Map JiuwenClaw session identifiers to an OpenViking-safe storage ID.
 
-    Rules (ported from OpenClaw plugin):
+    Rules:
     1. If session_id is a standard UUID, use it directly (lowercased).
-    2. If session_key is provided, hash it with SHA-256.
-    3. Otherwise hash session_id with SHA-256.
-    4. Strip any characters that are illegal in AGFS paths.
+    2. For non-UUID identifiers, use short-hash (first 12 chars of SHA-256)
+       plus a readable prefix (first 20 safe chars of the original id).
+    3. Strip any characters that are illegal in AGFS paths.
     """
     sid = (session_id or "").strip()
     key = (session_key or "").strip()
@@ -32,14 +74,14 @@ def open_claw_session_to_ov_storage_id(
     if sid and _OPENVIKING_OV_SESSION_UUID.match(sid):
         return sid.lower()
 
-    if key:
-        hashed = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    elif sid:
-        hashed = hashlib.sha256(sid.encode("utf-8")).hexdigest()
-    else:
-        hashed = "default"
+    raw = key or sid or "default"
+    # 使用 SHA-256 的前 12 位（碰撞概率极低：48bit ≈ 2.8e14）
+    short_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
-    return _sanitize_path(hashed)
+    # 提取原始 ID 的前 20 个安全字符作为可读前缀
+    safe_prefix = _sanitize_path(raw)[:20]
+
+    return f"{safe_prefix}--{short_hash}"
 
 
 def _sanitize_path(value: str) -> str:

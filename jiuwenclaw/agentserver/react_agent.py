@@ -8,8 +8,10 @@ Sends evolution approval requests to user via chat.ask_user_question (keep/undo)
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import time
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional
 
@@ -18,6 +20,7 @@ from openjiuwen.core.context_engine.schema.messages import OffloadMixin
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
     SystemMessage,
+    ToolMessage,
     UserMessage,
     Model
 )
@@ -189,6 +192,9 @@ class JiuClawReActAgent(ReActAgent):
         self._pending_permission_meta: Dict[str, dict] = {}  # request_id -> {tool_name, tool_args}
         self._usage_accumulator: Optional[Dict[str, Any]] = None  # ReAct 多轮 LLM 调用 token 累计
         self._last_usage: Optional[Dict[str, Any]] = None  # 最近一次请求的累计 usage（供非流式模式读取）
+        self._last_capture_messages: Optional[List[Dict[str, str]]] = None  # 完整 ReAct 消息流（供 OpenViking capture）
+        self._ov_assemble_cache: Dict[str, Any] = {}  # session_id -> (messages, timestamp)
+        self._ov_assemble_cache_ttl: float = 5.0  # 5 秒缓存
         super().__init__(card)
         self._stream_tasks: set[asyncio.Task] = set()
         self._pause_events: dict[str, asyncio.Event] = {}  # task_key -> event
@@ -213,6 +219,14 @@ class JiuClawReActAgent(ReActAgent):
         client = get_global_client()
         if not client:
             return []
+
+        # 缓存命中检查
+        cached = self._ov_assemble_cache.get(session_id)
+        if cached:
+            msgs, ts = cached
+            if time.time() - ts < self._ov_assemble_cache_ttl:
+                logger.debug("OpenViking assemble cache hit for %s", session_id)
+                return msgs
 
         ov_session_id = open_claw_session_to_ov_storage_id(session_id)
         agent_id = resolve_agent_id(session_id, None, client.default_agent_id)
@@ -250,7 +264,90 @@ class JiuClawReActAgent(ReActAgent):
                 )
             )
 
+        # 写入缓存
+        self._ov_assemble_cache[session_id] = (assembled, time.time())
         return assembled
+
+    @staticmethod
+    def _serialize_messages_for_capture(messages: List[Any]) -> List[Dict[str, str]]:
+        """将 ReAct 消息列表序列化为 OpenViking 可存储的文本块.
+
+        过滤掉 SystemMessage（避免将 OpenViking 注入的摘要回写），
+        将 AssistantMessage 中的 tool_calls 序列化为文本描述。
+        """
+        serialized: List[Dict[str, str]] = []
+        for m in messages:
+            if isinstance(m, UserMessage):
+                content = (m.content or "").strip()
+                if content:
+                    serialized.append({"role": "user", "content": content})
+            elif isinstance(m, AssistantMessage):
+                content = m.content or ""
+                if m.tool_calls:
+                    lines = []
+                    for tc in m.tool_calls:
+                        # ToolCall arguments may be a JSON string or dict depending on version
+                        raw_args = getattr(tc, "arguments", None) or getattr(tc, "args", None) or {}
+                        if isinstance(raw_args, str):
+                            try:
+                                args_dict = json.loads(raw_args)
+                            except json.JSONDecodeError:
+                                args_dict = {}
+                        else:
+                            args_dict = raw_args
+                        lines.append(f"[tool_call] {tc.name}({json.dumps(args_dict)})")
+                    tool_desc = "\n".join(lines)
+                    content = f"{content}\n{tool_desc}" if content else tool_desc
+                content = content.strip()
+                if content:
+                    serialized.append({"role": "assistant", "content": content})
+            elif isinstance(m, ToolMessage):
+                content = (m.content or "").strip()
+                if content:
+                    serialized.append({
+                        "role": "tool",
+                        "content": content,
+                        "tool_call_id": getattr(m, "tool_call_id", ""),
+                    })
+            elif isinstance(m, SystemMessage):
+                # 避免将 OpenViking 注入的 system messages 回写
+                continue
+        return serialized
+
+    async def _compact_context_for_openviking(
+        self,
+        context: Any,
+    ) -> None:
+        """当 OpenViking assemble 生效时，截断本地旧历史，由摘要替代.
+
+        保留 context 中的 SystemMessage 和最后一条 UserMessage；
+        丢弃旧的 AssistantMessage / ToolMessage，后续 ReAct 迭代产生的新消息
+        会继续正常追加。
+        """
+        msgs = getattr(context, "messages", None)
+        if msgs is None:
+            logger.debug("OpenViking assemble: context.messages not available, skipping compaction")
+            return
+
+        preserved: List[Any] = []
+        last_user_msg: Any = None
+        for m in msgs:
+            if isinstance(m, SystemMessage):
+                preserved.append(m)
+            elif isinstance(m, UserMessage):
+                last_user_msg = m
+
+        if last_user_msg is not None:
+            preserved.append(last_user_msg)
+
+        original_len = len(msgs)
+        if original_len != len(preserved):
+            msgs[:] = preserved
+            logger.info(
+                "OpenViking assemble: context compacted %d -> %d messages",
+                original_len,
+                len(preserved),
+            )
 
     def _get_llm(self) -> Model:
         if self._llm is None:
@@ -481,6 +578,7 @@ class JiuClawReActAgent(ReActAgent):
         ov_assembled = await self._assemble_openviking_context(session_id)
         if ov_assembled:
             system_messages = [*ov_assembled, *system_messages]
+            await self._compact_context_for_openviking(context)
 
         tools = _deduplicate_tools_by_name(
             await self.ability_manager.list_tool_info()
@@ -665,6 +763,14 @@ class JiuClawReActAgent(ReActAgent):
                     "result_type": "error",
                 }
         finally:
+            # 序列化本轮完整消息流，供 OpenViking capture
+            try:
+                ctx_msgs = getattr(context, "messages", None) or []
+                self._last_capture_messages = self._serialize_messages_for_capture(ctx_msgs)
+            except Exception as exc:
+                logger.warning("Failed to serialize messages for OpenViking capture: %s", exc)
+                self._last_capture_messages = None
+
             if self._usage_accumulator is not None:
                 await self._emit_accumulated_context_usage(session)
             self._usage_accumulator = None

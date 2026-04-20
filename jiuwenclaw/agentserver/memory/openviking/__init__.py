@@ -8,6 +8,8 @@ from jiuwenclaw.agentserver.memory.openviking.session_mapper import (
     open_claw_session_to_ov_storage_id,
     resolve_agent_id,
     sanitize_openviking_agent_id,
+    persist_session_mapping,
+    resolve_original_session_id,
 )
 from jiuwenclaw.agentserver.memory.openviking.process_manager import (
     start_openviking_process,
@@ -21,6 +23,8 @@ __all__ = [
     "open_claw_session_to_ov_storage_id",
     "resolve_agent_id",
     "sanitize_openviking_agent_id",
+    "persist_session_mapping",
+    "resolve_original_session_id",
     "start_openviking_process",
     "stop_openviking_process",
 ]

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
@@ -96,6 +97,7 @@ from jiuwenclaw.agentserver.memory.openviking.process_manager import (
 from jiuwenclaw.agentserver.memory.openviking.session_mapper import (
     open_claw_session_to_ov_storage_id,
     resolve_agent_id,
+    persist_session_mapping,
 )
 from jiuwenclaw.agentserver.permissions import (
     init_permission_engine,
@@ -1191,6 +1193,20 @@ class JiuWenClaw:
     # OpenViking integration helpers
     # ------------------------------------------------------------------
 
+    # Regex to strip injected memory blocks that may have been accidentally echoed by the model.
+    _RELEVANT_MEMORIES_BLOCK = re.compile(
+        r"<relevant-memories>.*?</relevant-memories>", re.DOTALL | re.IGNORECASE
+    )
+
+    @staticmethod
+    def _sanitize_echoed_memory_blocks(text: str) -> str:
+        """清洗模型响应中意外 echo 的 <relevant-memories> 块."""
+        if not text:
+            return text
+        cleaned = JiuWenClaw._RELEVANT_MEMORIES_BLOCK.sub("", text)
+        # 同时清理可能残留的多余空行
+        return cleaned.strip()
+
     async def _inject_openviking_memory(self, session_id: str, query: str) -> str:
         """异步 recall OpenViking 记忆并返回格式化字符串."""
         if not self._openviking_client or not self._openviking_config:
@@ -1199,6 +1215,10 @@ class JiuWenClaw:
         try:
             ov_session_id = open_claw_session_to_ov_storage_id(session_id)
             agent_id = resolve_agent_id(session_id, None, self._openviking_client.default_agent_id)
+
+            # 持久化 session 映射，便于调试时反向定位
+            if self._workspace_dir:
+                persist_session_mapping(self._workspace_dir, session_id, ov_session_id)
 
             all_memories: list[dict[str, Any]] = []
             candidate_limit = max(self._openviking_config.recall_limit * 2, 20)
@@ -1285,6 +1305,7 @@ class JiuWenClaw:
         session_id: str,
         user_query: str,
         assistant_content: str,
+        full_messages: list[dict[str, str]] | None = None,
     ) -> None:
         """将本轮对话增量写入 OpenViking，并视情况触发异步 commit."""
         if not self._openviking_client or not self._openviking_config:
@@ -1296,20 +1317,37 @@ class JiuWenClaw:
             ov_session_id = open_claw_session_to_ov_storage_id(session_id)
             agent_id = resolve_agent_id(session_id, None, self._openviking_client.default_agent_id)
 
-            # Write user message
-            await self._openviking_client.add_session_message(
-                ov_session_id,
-                "user",
-                [{"type": "text", "text": user_query[:self._openviking_config.capture_max_length]}],
-                agent_id=agent_id,
-            )
-            # Write assistant message
-            await self._openviking_client.add_session_message(
-                ov_session_id,
-                "assistant",
-                [{"type": "text", "text": assistant_content[:self._openviking_config.capture_max_length]}],
-                agent_id=agent_id,
-            )
+            # 优先使用完整消息流；fallback 到 user_query + assistant_content
+            if full_messages:
+                for msg in full_messages:
+                    role = msg.get("role", "user")
+                    content = msg.get("content", "")
+                    if not content:
+                        continue
+                    # 清洗 assistant 消息中可能 echo 的 <relevant-memories> 块
+                    if role == "assistant":
+                        content = self._sanitize_echoed_memory_blocks(content)
+                    await self._openviking_client.add_session_message(
+                        ov_session_id,
+                        role,
+                        [{"type": "text", "text": content[:self._openviking_config.capture_max_length]}],
+                        agent_id=agent_id,
+                    )
+            else:
+                # fallback：仅捕获 user + assistant（兼容旧行为）
+                await self._openviking_client.add_session_message(
+                    ov_session_id,
+                    "user",
+                    [{"type": "text", "text": user_query[:self._openviking_config.capture_max_length]}],
+                    agent_id=agent_id,
+                )
+                sanitized_assistant = self._sanitize_echoed_memory_blocks(assistant_content)
+                await self._openviking_client.add_session_message(
+                    ov_session_id,
+                    "assistant",
+                    [{"type": "text", "text": sanitized_assistant[:self._openviking_config.capture_max_length]}],
+                    agent_id=agent_id,
+                )
 
             # Check pending_tokens and trigger async commit
             session_info = await self._openviking_client.get_session(ov_session_id, agent_id=agent_id)
@@ -1720,7 +1758,10 @@ class JiuWenClaw:
         )
 
         # OpenViking afterTurn capture
-        await self._capture_to_openviking(session_id, query, assistant_content)
+        full_msgs = getattr(self._instance, "_last_capture_messages", None) if self._instance is not None else None
+        await self._capture_to_openviking(session_id, query, assistant_content, full_msgs)
+        if self._instance is not None:
+            self._instance._last_capture_messages = None
 
         if memory_mode == "cloud":
             if isinstance(content, dict):
@@ -1943,7 +1984,10 @@ class JiuWenClaw:
 
         # OpenViking afterTurn capture
         assistant_message = final_answer_content or "".join(final_answer_chunks)
-        await self._capture_to_openviking(session_id, query, assistant_message)
+        full_msgs = getattr(self._instance, "_last_capture_messages", None) if self._instance is not None else None
+        await self._capture_to_openviking(session_id, query, assistant_message, full_msgs)
+        if self._instance is not None:
+            self._instance._last_capture_messages = None
 
         if memory_mode == "cloud":
             assistant_message = final_answer_content or "".join(final_answer_chunks)

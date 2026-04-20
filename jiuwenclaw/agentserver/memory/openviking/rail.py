@@ -1,5 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 
+# LEGACY NOTICE:
+# 本文件仅在 develop 分支（使用 DeepAgentRail 运行时）中生效。
+# officeclaw 分支的 JiuClawReActAgent 直接继承 openjiuwen.ReActAgent，
+# 没有 Rail 生命周期钩子（before_invoke / after_invoke）。保留本文件仅作分支合并兼容。
+# 其中 _RELEVANT_MEMORIES_BLOCK 正则（L37）已被迁移到 interface.py。
+
 """OpenViking MemoryRail — auto-recall + afterTurn capture."""
 
 from __future__ import annotations
