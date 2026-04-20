@@ -188,6 +188,7 @@ class JiuClawReActAgent(ReActAgent):
         self._pending_approvals: Dict[str, asyncio.Future] = {}  # request_id -> Future (权限审批)
         self._pending_permission_meta: Dict[str, dict] = {}  # request_id -> {tool_name, tool_args}
         self._usage_accumulator: Optional[Dict[str, Any]] = None  # ReAct 多轮 LLM 调用 token 累计
+        self._last_usage: Optional[Dict[str, Any]] = None  # 最近一次请求的累计 usage（供非流式模式读取）
         super().__init__(card)
         self._stream_tasks: set[asyncio.Task] = set()
         self._pause_events: dict[str, asyncio.Event] = {}  # task_key -> event
@@ -663,7 +664,7 @@ class JiuClawReActAgent(ReActAgent):
                     "result_type": "error",
                 }
         finally:
-            if session is not None and self._usage_accumulator is not None:
+            if self._usage_accumulator is not None:
                 await self._emit_accumulated_context_usage(session)
             self._usage_accumulator = None
 
@@ -1185,8 +1186,12 @@ class JiuClawReActAgent(ReActAgent):
             input_t, output_t, total_t, self._usage_accumulator["call_count"],
         )
 
-    async def _emit_accumulated_context_usage(self, session: Session) -> None:
-        """Emit aggregated context window usage after ReAct loop completes."""
+    async def _emit_accumulated_context_usage(self, session: Optional[Session] = None) -> None:
+        """Emit aggregated context window usage after ReAct loop completes.
+
+        If ``session`` is provided, the usage event is streamed; otherwise it is
+        only saved to ``self._last_usage`` for the non-streaming caller to read.
+        """
         try:
             raw_limit = get_config().get("react", {}).get(
                 "context_window_limit_tokens", _DEFAULT_CONTEXT_WINDOW_LIMIT_TOKENS
@@ -1215,21 +1220,25 @@ class JiuClawReActAgent(ReActAgent):
                 input_tokens, output_tokens, total_tokens, call_count, usage_percent,
             )
 
-            await session.write_stream(
-                OutputSchema(
-                    type="context.usage",
-                    index=0,
-                    payload={
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "total_tokens": total_tokens,
-                        "used_tokens": used_tokens if has_usage else None,
-                        "limit_tokens": limit_tokens,
-                        "usage_percent": usage_percent,
-                        "call_count": call_count,
-                    },
+            payload = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "used_tokens": used_tokens if has_usage else None,
+                "limit_tokens": limit_tokens,
+                "usage_percent": usage_percent,
+                "call_count": call_count,
+            }
+            self._last_usage = payload
+
+            if session is not None:
+                await session.write_stream(
+                    OutputSchema(
+                        type="context.usage",
+                        index=0,
+                        payload=payload,
+                    )
                 )
-            )
         except Exception:
             logger.debug("accumulated context_usage emit failed", exc_info=True)
 

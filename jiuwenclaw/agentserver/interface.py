@@ -1700,6 +1700,14 @@ class JiuWenClaw:
             self._compaction_manager.add_message("assistant", content_str)
 
         assistant_content = content if isinstance(content, str) else str(content)
+
+        # 收集非流式模式下的 token usage（由 react_agent 在 ReAct 循环结束后写入 _last_usage）
+        usage_extra: dict[str, Any] | None = None
+        if self._instance is not None:
+            last_usage = getattr(self._instance, "_last_usage", None)
+            if last_usage:
+                usage_extra = {"usage": dict(last_usage)}
+
         append_history_record(
             session_id=session_id,
             request_id=request.request_id,
@@ -1708,6 +1716,7 @@ class JiuWenClaw:
             event_type="chat.final",
             content=assistant_content,
             timestamp=time.time(),
+            extra=usage_extra,
         )
 
         # OpenViking afterTurn capture
@@ -1730,11 +1739,14 @@ class JiuWenClaw:
 
             await ExtensionRegistry.get_instance().trigger(AgentServerHookEvents.MEMORY_AFTER_CHAT, after_ctx)
 
+        response_payload: dict[str, Any] = {"content": content}
+        if usage_extra:
+            response_payload["usage"] = usage_extra["usage"]
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
-            payload={"content": content},
+            payload=response_payload,
             metadata=request.metadata,
         )
 
