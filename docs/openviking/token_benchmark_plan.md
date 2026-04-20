@@ -13,6 +13,8 @@
 | `input_tokens` | 累计输入 Token |
 | `output_tokens` | 累计输出 Token |
 | `total_tokens` | 累计总 Token（模型返回） |
+| `cacheRead` | 累计缓存读取 Token（模型返回 `cache_tokens` / `cache_read_input_tokens`） |
+| `cacheWrite` | 累计缓存写入 Token（预留，模型支持时填充） |
 | `call_count` | ReAct 迭代调用 LLM 次数 |
 
 通过对比以下两种配置，评估 OpenViking 集成对 Token 消耗的影响：
@@ -29,6 +31,7 @@
 | **Usage 来源** | API 响应 `body.usage` + session JSONL | `context.usage` 流式事件 |
 | **持久化** | JSONL 文件可事后统计 | history.json **原先不记录 usage** |
 | **非流式模式** | 有 usage | 无 usage（session=None，不触发累计） |
+| **Cache Token** | `cacheRead` / `cacheWrite` | **现已支持** `cache_tokens` / `cacheRead` |
 
 ### 2.1 核心问题
 
@@ -42,11 +45,16 @@
 
 ### 步骤1：增强 Token 持久化
 
-#### 1a. `react_agent.py` — 暴露 `_last_usage`
+#### 1a. `react_agent.py` — 暴露 `_last_usage`，支持 cache token
 
 - 在 `JiuClawReActAgent.__init__` 中新增 `self._last_usage: Optional[Dict[str, Any]] = None`
-- 修改 `_emit_accumulated_context_usage`：
+- `_usage_accumulator` 初始化增加 `"cache_tokens": 0`
+- `_accumulate_context_usage`：
+  - 增加 `cache_t = _read_nonneg_usage_int(usage, "cache_tokens", "cache_read_input_tokens") or 0`
+  - 累加到 `self._usage_accumulator["cache_tokens"]`
+- `_emit_accumulated_context_usage`：
   - 参数改为 `session: Optional[Session] = None`
+  - payload 增加 `"cache_tokens"` / `"cacheRead"` 字段（兼容 OpenClaw 命名）
   - 计算完 payload 后，**无论是否有 session，都保存到 `self._last_usage`**
   - 有 session 时才发送 `write_stream`
 - 修改 `invoke()` 的 `finally` 块：
@@ -61,7 +69,8 @@
 
 - **`process_message_stream`（流式）**：
   - `context.usage` 事件已通过 `_parse_stream_chunk` 转换为 `event_type="context.usage"`
-  - 该事件进入 `append_history_record` 时，`extra={"event_payload": dict(data)}` 已包含完整 usage
+  - `_parse_stream_chunk` 转发 `cache_tokens` / `cacheRead` 字段到前端
+  - 该事件进入 `append_history_record` 时，`extra={"event_payload": dict(data)}` 已包含完整 usage（含 cache）
   - **无需额外改动**
 
 #### 1c. `session_history.py`
@@ -80,10 +89,10 @@
 | **WebSocket 连接** | `websockets.connect(ws://127.0.0.1:18092)` |
 | **E2A 请求格式** | `{"protocol_version": "1.0", "method": "chat.send", "params": {"query": ...}, "is_stream": true}` |
 | **响应解析** | 解析 `response_kind="e2a.chunk"`，提取 `body.delta.event_type == "context.usage"` |
-| **Usage 累加** | 每轮取最新 `context.usage` 的 `input_tokens`/`output_tokens`/`total_tokens`/`call_count` |
-| **Ingest 模式** | 逐 session 发送对话文本，记录 usage |
+| **Usage 累加** | 每轮取最新 `context.usage` 的 `input_tokens`/`output_tokens`/`total_tokens`/`cacheRead`/`call_count` |
+| **Ingest 模式** | 逐 session 发送对话文本，记录 usage（含 cache token） |
 | **QA 模式** | 并发提问（ThreadPoolExecutor），每问独立 session，输出 CSV |
-| **CSV 字段** | `sample_id, sample_idx, qi, question, expected, response, category, evidence, input_tokens, output_tokens, total_tokens, call_count, timestamp` |
+| **CSV 字段** | `sample_id, sample_idx, qi, question, expected, response, category, evidence, input_tokens, output_tokens, total_tokens, cacheRead, cacheWrite, call_count, timestamp` |
 
 **使用方法**：
 ```bash
@@ -137,6 +146,7 @@ def calculate_usage_from_history(session_id: str) -> dict:
 |------|---------|------|
 | **input_tokens** | ↓ 降低（长会话） | OpenViking assemble 注入压缩后的 overview + abstracts，减少历史消息长度 |
 | **output_tokens** | ≈ 持平 | 模型生成行为不受记忆机制显著影响 |
+| **cacheRead** | ↑ 可能增加 | 长会话下缓存命中机制可能生效（取决于模型 provider） |
 | **call_count** | ≈ 持平或 ↓ | 更好的记忆召回可能减少不必要的 tool call |
 | **首 ingest 消耗** | ↑ 略增 | OpenViking 首次需要额外调用 `find()` 和记忆注入 |
 
@@ -148,7 +158,7 @@ def calculate_usage_from_history(session_id: str) -> dict:
 
 | 文件 | 改动内容 |
 |------|---------|
-| `jiuwenclaw/agentserver/react_agent.py` | 新增 `_last_usage`，修改 `_emit_accumulated_context_usage` 支持 session=None，修改 finally 块 |
-| `jiuwenclaw/agentserver/interface.py` | `process_message` 读取 `_last_usage` 写入 history 和 AgentResponse payload |
-| `benchmark/locomo/eval_officeclaw.py` | 新增基准测试脚本（WebSocket E2A 协议） |
+| `jiuwenclaw/agentserver/react_agent.py` | 新增 `_last_usage`；`_usage_accumulator` 增加 `cache_tokens`；`_accumulate_context_usage` 读取并累加 cache；`_emit_accumulated_context_usage` 支持 session=None，payload 增加 `cache_tokens`/`cacheRead` |
+| `jiuwenclaw/agentserver/interface.py` | `process_message` 读取 `_last_usage` 写入 history 和 AgentResponse payload；`_parse_stream_chunk` 转发 `cache_tokens`/`cacheRead` |
+| `benchmark/locomo/eval_officeclaw.py` | 新增基准测试脚本（WebSocket E2A 协议），usage dict 和 CSV 均支持 `cacheRead`/`cacheWrite` |
 | `docs/openviking/token_benchmark_plan.md` | 本文档 |

@@ -494,6 +494,7 @@ class JiuClawReActAgent(ReActAgent):
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
+            "cache_tokens": 0,
             "call_count": 0,
         }
         try:
@@ -1174,16 +1175,18 @@ class JiuClawReActAgent(ReActAgent):
         input_t = _read_nonneg_usage_int(usage, "input_tokens", "prompt_tokens") or 0
         output_t = _read_nonneg_usage_int(usage, "output_tokens", "completion_tokens") or 0
         total_t = _read_nonneg_usage_int(usage, "total_tokens")
+        cache_t = _read_nonneg_usage_int(usage, "cache_tokens", "cache_read_input_tokens") or 0
 
         self._usage_accumulator["input_tokens"] += input_t
         self._usage_accumulator["output_tokens"] += output_t
         if total_t is not None:
             self._usage_accumulator["total_tokens"] += total_t
+        self._usage_accumulator["cache_tokens"] += cache_t
         self._usage_accumulator["call_count"] += 1
 
         logger.info(
-            "[ReAct] iteration usage: input=%s, output=%s, total=%s (call #%s)",
-            input_t, output_t, total_t, self._usage_accumulator["call_count"],
+            "[ReAct] iteration usage: input=%s, output=%s, total=%s, cache=%s (call #%s)",
+            input_t, output_t, total_t, cache_t, self._usage_accumulator["call_count"],
         )
 
     async def _emit_accumulated_context_usage(self, session: Optional[Session] = None) -> None:
@@ -1202,13 +1205,19 @@ class JiuClawReActAgent(ReActAgent):
             input_tokens = acc["input_tokens"] if acc["input_tokens"] > 0 else None
             output_tokens = acc["output_tokens"] if acc["output_tokens"] > 0 else None
             total_tokens = acc["total_tokens"] if acc["total_tokens"] > 0 else None
+            cache_tokens = acc["cache_tokens"] if acc["cache_tokens"] > 0 else None
             call_count = acc["call_count"]
 
             used_tokens = (input_tokens or 0) + (output_tokens or 0)
             if total_tokens:
                 used_tokens = max(used_tokens, total_tokens)
 
-            has_usage = input_tokens is not None or output_tokens is not None or total_tokens is not None
+            has_usage = (
+                input_tokens is not None
+                or output_tokens is not None
+                or total_tokens is not None
+                or cache_tokens is not None
+            )
             usage_percent = (
                 round(min(100.0, used_tokens / limit_tokens * 100), 1)
                 if has_usage and limit_tokens > 0
@@ -1216,14 +1225,16 @@ class JiuClawReActAgent(ReActAgent):
             )
 
             logger.info(
-                "[ReAct] aggregated usage: input=%s, output=%s, total=%s, calls=%s, percent=%s%%",
-                input_tokens, output_tokens, total_tokens, call_count, usage_percent,
+                "[ReAct] aggregated usage: input=%s, output=%s, total=%s, cache=%s, calls=%s, percent=%s%%",
+                input_tokens, output_tokens, total_tokens, cache_tokens, call_count, usage_percent,
             )
 
             payload = {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "total_tokens": total_tokens,
+                "cache_tokens": cache_tokens,
+                "cacheRead": cache_tokens,
                 "used_tokens": used_tokens if has_usage else None,
                 "limit_tokens": limit_tokens,
                 "usage_percent": usage_percent,

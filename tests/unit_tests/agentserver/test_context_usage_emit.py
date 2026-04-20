@@ -121,24 +121,26 @@ def _make_msg(input_t: int, output_t: int, total_t: int | None = None):
 @pytest.mark.asyncio
 async def test_accumulate_single_iteration() -> None:
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cache_tokens": 0, "call_count": 0}
     await JiuClawReActAgent._accumulate_context_usage(agent, _make_msg(100, 200, 300))
     assert agent._usage_accumulator["input_tokens"] == 100
     assert agent._usage_accumulator["output_tokens"] == 200
     assert agent._usage_accumulator["total_tokens"] == 300
+    assert agent._usage_accumulator["cache_tokens"] == 0
     assert agent._usage_accumulator["call_count"] == 1
 
 
 @pytest.mark.asyncio
 async def test_accumulate_multi_iteration() -> None:
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cache_tokens": 0, "call_count": 0}
     await JiuClawReActAgent._accumulate_context_usage(agent, _make_msg(100, 200, 300))
     await JiuClawReActAgent._accumulate_context_usage(agent, _make_msg(50, 150, None))
     await JiuClawReActAgent._accumulate_context_usage(agent, _make_msg(0, 0, 0))
     assert agent._usage_accumulator["input_tokens"] == 150
     assert agent._usage_accumulator["output_tokens"] == 350
     assert agent._usage_accumulator["total_tokens"] == 300
+    assert agent._usage_accumulator["cache_tokens"] == 0
     assert agent._usage_accumulator["call_count"] == 3
 
 
@@ -153,11 +155,12 @@ async def test_accumulate_skips_when_none() -> None:
 @pytest.mark.asyncio
 async def test_accumulate_no_metadata() -> None:
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cache_tokens": 0, "call_count": 0}
     await JiuClawReActAgent._accumulate_context_usage(agent, SimpleNamespace(usage_metadata=None))
     assert agent._usage_accumulator["input_tokens"] == 0
     assert agent._usage_accumulator["output_tokens"] == 0
     assert agent._usage_accumulator["total_tokens"] == 0
+    assert agent._usage_accumulator["cache_tokens"] == 0
     assert agent._usage_accumulator["call_count"] == 1
 
 
@@ -165,7 +168,7 @@ async def test_accumulate_no_metadata() -> None:
 async def test_emit_accumulated_usage_total() -> None:
     session = AsyncMock()
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 1000, "output_tokens": 2000, "total_tokens": 3500, "call_count": 2}
+    agent._usage_accumulator = {"input_tokens": 1000, "output_tokens": 2000, "total_tokens": 3500, "cache_tokens": 0, "call_count": 2}
     with patch("jiuwenclaw.agentserver.react_agent.get_config") as gc:
         gc.return_value = {"react": {"context_window_limit_tokens": 10000}}
         await JiuClawReActAgent._emit_accumulated_context_usage(agent, session)
@@ -174,6 +177,7 @@ async def test_emit_accumulated_usage_total() -> None:
     assert event.payload["input_tokens"] == 1000
     assert event.payload["output_tokens"] == 2000
     assert event.payload["total_tokens"] == 3500
+    assert event.payload["cache_tokens"] is None
     assert event.payload["used_tokens"] == 3500  # max(3000, 3500)
     assert event.payload["usage_percent"] == 35.0
     assert event.payload["call_count"] == 2
@@ -183,13 +187,15 @@ async def test_emit_accumulated_usage_total() -> None:
 async def test_emit_accumulated_usage_without_total() -> None:
     session = AsyncMock()
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 1000, "output_tokens": 2000, "total_tokens": 0, "call_count": 1}
+    agent._usage_accumulator = {"input_tokens": 1000, "output_tokens": 2000, "total_tokens": 0, "cache_tokens": 100, "call_count": 1}
     with patch("jiuwenclaw.agentserver.react_agent.get_config") as gc:
         gc.return_value = {"react": {"context_window_limit_tokens": 5000}}
         await JiuClawReActAgent._emit_accumulated_context_usage(agent, session)
     event = session.write_stream.await_args.args[0]
     assert event.payload["used_tokens"] == 3000
     assert event.payload["usage_percent"] == 60.0
+    assert event.payload["cache_tokens"] == 100
+    assert event.payload["cacheRead"] == 100
     assert event.payload["call_count"] == 1
 
 
@@ -197,7 +203,7 @@ async def test_emit_accumulated_usage_without_total() -> None:
 async def test_emit_accumulated_usage_zero_returns_none() -> None:
     session = AsyncMock()
     agent = MagicMock()
-    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    agent._usage_accumulator = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cache_tokens": 0, "call_count": 0}
     with patch("jiuwenclaw.agentserver.react_agent.get_config") as gc:
         gc.return_value = {"react": {"context_window_limit_tokens": 10000}}
         await JiuClawReActAgent._emit_accumulated_context_usage(agent, session)
@@ -205,6 +211,7 @@ async def test_emit_accumulated_usage_zero_returns_none() -> None:
     assert event.payload["input_tokens"] is None
     assert event.payload["output_tokens"] is None
     assert event.payload["total_tokens"] is None
+    assert event.payload["cache_tokens"] is None
     assert event.payload["used_tokens"] is None
     assert event.payload["usage_percent"] is None
     assert event.payload["call_count"] == 0

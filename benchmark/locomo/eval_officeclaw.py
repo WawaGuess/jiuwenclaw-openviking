@@ -261,6 +261,8 @@ class OfficeClawClient:
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
             "call_count": 0,
         }
 
@@ -274,6 +276,8 @@ class OfficeClawClient:
                     usage["input_tokens"] = delta.get("input_tokens") or usage["input_tokens"]
                     usage["output_tokens"] = delta.get("output_tokens") or usage["output_tokens"]
                     usage["total_tokens"] = delta.get("total_tokens") or usage["total_tokens"]
+                    usage["cacheRead"] = delta.get("cacheRead") or delta.get("cache_tokens") or usage["cacheRead"]
+                    usage["cacheWrite"] = delta.get("cacheWrite") or usage["cacheWrite"]
                     usage["call_count"] = delta.get("call_count") or usage["call_count"]
                 elif et == "chat.delta":
                     content = delta.get("delta", "")
@@ -391,7 +395,8 @@ def run_ingest(args: argparse.Namespace) -> None:
                 )
                 print(
                     f"    -> usage in={usage['input_tokens']} out={usage['output_tokens']} "
-                    f"total={usage['total_tokens']} calls={usage['call_count']}",
+                    f"total={usage['total_tokens']} cacheRead={usage.get('cacheRead', 0)} "
+                    f"cacheWrite={usage.get('cacheWrite', 0)} calls={usage['call_count']}",
                     file=sys.stderr,
                 )
                 results.append({
@@ -461,14 +466,16 @@ def save_record_to_csv(csv_path: str, record: dict) -> None:
     fieldnames = [
         "sample_id", "sample_idx", "qi", "question", "expected",
         "response", "category", "evidence", "input_tokens",
-        "output_tokens", "total_tokens", "call_count",
-        "timestamp", "result", "reasoning",
+        "output_tokens", "total_tokens", "cacheRead", "cacheWrite",
+        "call_count", "timestamp", "result", "reasoning",
     ]
     flat_record = dict(record)
     usage = flat_record.pop("usage", {})
     flat_record["input_tokens"] = usage.get("input_tokens", 0)
     flat_record["output_tokens"] = usage.get("output_tokens", 0)
     flat_record["total_tokens"] = usage.get("total_tokens", 0)
+    flat_record["cacheRead"] = usage.get("cacheRead", 0)
+    flat_record["cacheWrite"] = usage.get("cacheWrite", 0)
     flat_record["call_count"] = usage.get("call_count", 0)
     flat_record["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
     flat_record["result"] = ""
@@ -519,7 +526,8 @@ def process_single_question(
         )
         print(
             f"  [{sample_idx}]   tokens: in={usage['input_tokens']} out={usage['output_tokens']} "
-            f"total={usage['total_tokens']} calls={usage['call_count']}",
+            f"total={usage['total_tokens']} cacheRead={usage.get('cacheRead', 0)} "
+            f"cacheWrite={usage.get('cacheWrite', 0)} calls={usage['call_count']}",
             file=sys.stderr,
         )
     except Exception as e:
@@ -569,7 +577,7 @@ def run_sample_qa(
     if not qas:
         print(f"\n=== Sample {sample_id} [{sample_idx}] (user={user_key}) ===", file=sys.stderr)
         print("    All QA questions already executed, skipping sample.", file=sys.stderr)
-        return [], {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+        return [], {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cacheRead": 0, "cacheWrite": 0, "call_count": 0}
 
     print(f"\n=== Sample {sample_id} [{sample_idx}] (user={user_key}) ===", file=sys.stderr)
     if question_time:
@@ -577,7 +585,7 @@ def run_sample_qa(
     print(f"    Running {len(qas)} QA question(s) with max {args.parallel} workers...", file=sys.stderr)
 
     records = []
-    sample_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    sample_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cacheRead": 0, "cacheWrite": 0, "call_count": 0}
 
     with ThreadPoolExecutor(max_workers=args.parallel) as executor:
         futures = []
@@ -621,14 +629,15 @@ def run_qa(args: argparse.Namespace) -> None:
         result = run_sample_qa(item, idx + 1, args, executed_records, csv_path)
         results_list.append(result)
 
-    total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0}
+    total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cacheRead": 0, "cacheWrite": 0, "call_count": 0}
     for _, sample_usage in results_list:
         for k in total_usage:
             total_usage[k] += sample_usage[k]
 
     print(
         f"\n    total tokens: in={total_usage['input_tokens']} out={total_usage['output_tokens']} "
-        f"total={total_usage['total_tokens']} calls={total_usage['call_count']}",
+        f"total={total_usage['total_tokens']} cacheRead={total_usage['cacheRead']} "
+        f"cacheWrite={total_usage['cacheWrite']} calls={total_usage['call_count']}",
         file=sys.stderr,
     )
 
@@ -639,6 +648,8 @@ def run_qa(args: argparse.Namespace) -> None:
                 f.write(f"input_tokens: {total_usage['input_tokens']}\n")
                 f.write(f"output_tokens: {total_usage['output_tokens']}\n")
                 f.write(f"total_tokens: {total_usage['total_tokens']}\n")
+                f.write(f"cacheRead: {total_usage['cacheRead']}\n")
+                f.write(f"cacheWrite: {total_usage['cacheWrite']}\n")
                 f.write(f"call_count: {total_usage['call_count']}\n")
             print(f"Summary written to {args.output}", file=sys.stderr)
         except IOError as e:
