@@ -23,7 +23,6 @@ from typing import Any, List, Union
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 
-from jiuwenclaw.agentserver.agent_ws_server import AgentWebSocketServer
 from jiuwenclaw.config import get_file_transfer_config
 from jiuwenclaw.agentserver.file_transfer_manager import get_file_transfer_manager
 
@@ -132,6 +131,8 @@ class SendFileToolkit:
             结果消息
         """
         try:
+            from jiuwenclaw.agentserver.agent_ws_server import AgentWebSocketServer
+
             server = AgentWebSocketServer.get_instance()
             files_payload = [
                 {
@@ -191,6 +192,8 @@ class SendFileToolkit:
                 # 定义发送回调函数
                 async def send_callback(event_type: str, params: dict) -> None:
                     """发送文件传输事件到 Gateway."""
+                    from jiuwenclaw.agentserver.agent_ws_server import AgentWebSocketServer
+
                     server = AgentWebSocketServer.get_instance()
                     msg = {
                         "request_id": self.request_id,
