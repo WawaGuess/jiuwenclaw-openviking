@@ -3,14 +3,21 @@ import asyncio
 import base64
 import logging
 import os
+import random
 import sys
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
-from google import genai
-from google.genai import types
+
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    genai = None
+    types = None
+
 from openai import OpenAI
 from openjiuwen.core.foundation.tool import McpServerConfig, tool
 from openjiuwen.core.runner import Runner
@@ -141,6 +148,8 @@ async def _invoke_openai_vision(src: str, q: str) -> str:
 
 
 async def _invoke_gemini_vision(src: str, q: str) -> str:
+    if genai is None or types is None:
+        return "[ERROR]: google-genai package is not installed. Install it with 'pip install google-genai'."
     gemini_key = os.environ.get("GEMINI_API_KEY", "")
     if not gemini_key:
         return "[ERROR]: GEMINI_API_KEY is not configured for Gemini vision."

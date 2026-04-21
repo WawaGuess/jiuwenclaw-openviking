@@ -7,7 +7,10 @@ import logging
 import re
 import unicodedata
 
-import pypandoc
+try:
+    import pypandoc
+except ImportError:
+    pypandoc = None
 
 
 logger = logging.getLogger(__name__)
@@ -65,6 +68,8 @@ class MermaidRenderStats:
 
 
 def ensure_pandoc() -> None:
+    if pypandoc is None:
+        raise RuntimeError("pypandoc is not installed")
     try:
         pypandoc.get_pandoc_version()
     except OSError:

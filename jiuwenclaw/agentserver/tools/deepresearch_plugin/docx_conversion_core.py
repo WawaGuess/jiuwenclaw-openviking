@@ -6,7 +6,10 @@ import logging
 import re
 import uuid
 
-import pypandoc
+try:
+    import pypandoc
+except ImportError:
+    pypandoc = None
 
 from jiuwenclaw.agentserver.tools.deepresearch_plugin.conversion_utils import (
     MermaidRenderStats,

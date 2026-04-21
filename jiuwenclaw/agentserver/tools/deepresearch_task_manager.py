@@ -23,13 +23,26 @@ from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 
-from openjiuwen_deepsearch.config.config import Config
-from openjiuwen_deepsearch.config.method import ExecutionMethod
-from openjiuwen_deepsearch.framework.openjiuwen.agent.agent_factory import AgentFactory
-from openjiuwen_deepsearch.framework.openjiuwen.agent.workflow import parse_endnode_content
+try:
+    from openjiuwen_deepsearch.config.config import Config
+    from openjiuwen_deepsearch.config.method import ExecutionMethod
+    from openjiuwen_deepsearch.framework.openjiuwen.agent.agent_factory import AgentFactory
+    from openjiuwen_deepsearch.framework.openjiuwen.agent.workflow import parse_endnode_content
+    _DEEPSEARCH_AVAILABLE = True
+except ImportError:
+    _DEEPSEARCH_AVAILABLE = False
+    Config = None
+    ExecutionMethod = None
+    AgentFactory = None
+    parse_endnode_content = None
 
-from jiuwenclaw.agentserver.tools.deepresearch_plugin.convert_docx_offline import convert_md_to_docx
-from jiuwenclaw.agentserver.tools.deepresearch_plugin.convert_html_offline import convert_md_to_html
+try:
+    from jiuwenclaw.agentserver.tools.deepresearch_plugin.convert_docx_offline import convert_md_to_docx
+    from jiuwenclaw.agentserver.tools.deepresearch_plugin.convert_html_offline import convert_md_to_html
+except ImportError:
+    convert_md_to_docx = None
+    convert_md_to_html = None
+
 from jiuwenclaw.utils import get_env_file
 from jiuwenclaw.agentserver.gateway_push import GatewayPushTransport, WebSocketGatewayPushTransport
 
@@ -96,6 +109,8 @@ class DeepResearchTaskManager:
         self._task_handles: Dict[str, asyncio.Task] = {}
         self._initialized = True
         self._gateway_push: GatewayPushTransport = WebSocketGatewayPushTransport()
+        if not _DEEPSEARCH_AVAILABLE:
+            logger.warning("[DeepResearchTaskManager] openjiuwen_deepsearch 不可用，DeepResearch 功能已禁用")
         logger.info("[DeepResearchTaskManager] 初始化完成（全局单例）")
 
     @classmethod
@@ -357,6 +372,13 @@ class DeepResearchTaskManager:
         task = self._tasks[task_id]
         task.started_at = time.time()
         task.status = TaskStatus.RUNNING
+
+        if not _DEEPSEARCH_AVAILABLE:
+            task.status = TaskStatus.ERROR
+            task.error = "DeepResearch 功能不可用：缺少 openjiuwen_deepsearch 依赖"
+            task.completed_at = time.time()
+            logger.error("[DeepResearchTaskManager] %s", task.error)
+            return
 
         logger.debug(
             "[DeepResearchTaskManager] 任务路由信息 task_id=%s channel_id=%s session_id=%s request_id=%s",
