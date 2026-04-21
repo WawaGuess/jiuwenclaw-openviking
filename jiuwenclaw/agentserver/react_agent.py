@@ -29,6 +29,7 @@ from openjiuwen.core.session.agent import Session
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.session.stream.base import StreamMode
 from openjiuwen.core.single_agent import AgentCard, ReActAgent
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs
 
 from jiuwenclaw.agentserver.llm_model import LlmModel
 from jiuwenclaw.agentserver.stream_content_sanitize import StreamProtocolBuffer
@@ -571,6 +572,11 @@ class JiuClawReActAgent(ReActAgent):
         context = await self._init_context(session)
         await context.add_messages(UserMessage(content=user_input))
 
+        # Create callback context for tool execution (required by ability_manager.execute)
+        invoke_inputs = InvokeInputs(query=user_input, conversation_id=session_id)
+        ctx = AgentCallbackContext(agent=self, inputs=invoke_inputs, session=session)
+        ctx.context = context
+
         # Build system messages once before loop
         system_messages = self._build_system_messages(session_id)
 
@@ -705,7 +711,7 @@ class JiuClawReActAgent(ReActAgent):
                         # 执行被允许的工具调用
                         if allowed_tool_calls:
                             results = await self.ability_manager.execute(
-                                allowed_tool_calls, session
+                                ctx=ctx, tool_call=allowed_tool_calls, session=session
                             )
     
                             for i, (_result, tool_msg) in enumerate(results):
